@@ -2,3 +2,4 @@ firmware/
 captures/
 __pycache__/
 .venv/
+vendor/
