@@ -1,11 +1,43 @@
 # logicport
 
-Work towards a sigrok driver for the Intronix LogicPort LA1034 logic analyzer.
+A sigrok driver and a web application for the Intronix LogicPort LA1034 logic
+analyzer.
 
 State: the libsigrok driver `intronix-logicport` captures at 1 kHz to
 500 MHz or with an external clock, and triggers on edges and patterns in one or
 two stages. The
 protocol is in [docs/protocol.md](docs/protocol.md).
+
+## Logic analyzer in the browser
+
+    web/server.py            # opens http://localhost:1034
+    web/server.py --demo     # simulated signals, no device
+
+It needs `uv` and the images in `firmware/` (see Tools). The server listens on this
+machine only. It holds the LogicPort while a browser window is open and frees it
+three seconds after the last one closes, so that sigrok can use it.
+
+- Sampling at 1 kHz to 500 MHz or with CLK1 or CLK2 and a qualifier, compression,
+  inverted inputs, time limits; single, recurring and immediate acquisition
+- Two trigger levels with edges, pattern, value range, duration and count, in all
+  combinations. A click in the Pattern and Edge columns sets the simple ones.
+- Waveforms, buses and analog display, a state list, six cursors that snap to
+  transitions and track each other, four measurements, the hardware frequency
+  counter and the status of each line
+- Interpreters for I2C, SPI, parallel, asynchronous serial, CAN, 1-Wire and smart cards
+- Opens the vendor software's `.lpf` projects with their data. Saves projects as
+  JSON, exports CSV, sigrok sessions and pictures, and can store every acquisition.
+
+The wheel zooms at the pointer, dragging scrolls. Help lists all keys. The session
+is kept in the browser.
+
+    node web/test/model.mjs                   # capture model, measurements, trigger settings
+    web/test/browser.py                       # the interface, with demo signals
+    web/test/hardware.py                      # with the test signal below on D0-D9 and CLK1
+    node web/test/vendor.mjs DIR              # interpreters against vendor exports
+
+`vendor.mjs` takes projects `ex_N.lpf` and the vendor software's exports of them,
+`ex_N.csv`, in the format of the waveform window.
 
 ## sigrok driver
 
