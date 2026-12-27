@@ -49,7 +49,7 @@ def main():
     if re.search(r"\s", str(name)):
         sys.exit("the capture path must not contain spaces")
     name.parent.mkdir(parents=True, exist_ok=True)
-    dc = subprocess.Popen([APP, "-m", "-r", str(PORT)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    dc = subprocess.Popen([APP, "-m", f"-r{PORT}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         c = Console()
         end = time.monotonic() + 15
