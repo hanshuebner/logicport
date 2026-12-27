@@ -1,0 +1,1506 @@
+From 1db3441524474995ccf85c97ab5d516e66f560a7 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Hans=20H=C3=BCbner?= <hans.huebner@gmail.com>
+Date: Sun, 27 Dec 2026 22:30:22 +0100
+Subject: [PATCH] intronix-logicport: Add driver for the Intronix LogicPort
+ LA1034
+
+Supports 34 channels at 1kHz to 200MHz in decades with compression, and
+500MHz without. Triggers on a pattern, on one edge, or on an edge while a
+pattern is present. The logic threshold is adjustable.
+
+The FPGA images are extracted from the vendor's installer.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ Makefile.am                                |   6 +
+ README.devices                             |   3 +
+ configure.ac                               |   1 +
+ contrib/60-libsigrok.rules                 |   3 +
+ src/hardware/intronix-logicport/api.c      | 373 ++++++++
+ src/hardware/intronix-logicport/protocol.c | 944 +++++++++++++++++++++
+ src/hardware/intronix-logicport/protocol.h |  85 ++
+ 7 files changed, 1415 insertions(+)
+ create mode 100644 src/hardware/intronix-logicport/api.c
+ create mode 100644 src/hardware/intronix-logicport/protocol.c
+ create mode 100644 src/hardware/intronix-logicport/protocol.h
+
+diff --git a/Makefile.am b/Makefile.am
+index 3b68142f..f816cb34 100644
+--- a/Makefile.am
++++ b/Makefile.am
+@@ -478,6 +478,12 @@ src_libdrivers_la_SOURCES += \
+ 	src/hardware/ikalogic-scanaplus/protocol.c \
+ 	src/hardware/ikalogic-scanaplus/api.c
+ endif
++if HW_INTRONIX_LOGICPORT
++src_libdrivers_la_SOURCES += \
++	src/hardware/intronix-logicport/protocol.h \
++	src/hardware/intronix-logicport/protocol.c \
++	src/hardware/intronix-logicport/api.c
++endif
+ if HW_IPDBG_LA
+ src_libdrivers_la_SOURCES += \
+ 	src/hardware/ipdbg-la/protocol.h \
+diff --git a/README.devices b/README.devices
+index 17f59f62..3722ed0d 100644
+--- a/README.devices
++++ b/README.devices
+@@ -67,6 +67,9 @@ The following drivers/devices require a firmware upload upon connection:
+    and FPGA netlists. The 'sigrok-util' repository contains a script to
+    extract these files from the vendor software.
+ 
++ - intronix-logicport: The Intronix LogicPort LA1034 requires two FPGA images.
++   These can be extracted from the vendor's Windows installer.
++
+  - lecroy-logicstudio: The LeCroy LogicStudio requires FPGA bitstream files.
+    These can be extracted from the vendor's Windows software using a tool
+    from our 'sigrok-util' repository/project.
+diff --git a/configure.ac b/configure.ac
+index 024dd4da..a03fcf0d 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -348,6 +348,7 @@ SR_DRIVER([Hung-Chang DSO-2100], [hung-chang-dso-2100], [libieee1284])
+ SR_DRIVER([ICStation USBRelay], [icstation-usbrelay], [serial_comm])
+ SR_DRIVER([Ikalogic Scanalogic-2], [ikalogic-scanalogic2], [libusb])
+ SR_DRIVER([Ikalogic Scanaplus], [ikalogic-scanaplus], [libftdi])
++SR_DRIVER([Intronix LogicPort], [intronix-logicport], [libusb])
+ SR_DRIVER([IPDBG LA], [ipdbg-la])
+ SR_DRIVER([ITECH IT8500], [itech-it8500], [serial_comm])
+ SR_DRIVER([JUNTEK JDS6600], [juntek-jds6600], [serial_comm])
+diff --git a/contrib/60-libsigrok.rules b/contrib/60-libsigrok.rules
+index 71617803..66a765c5 100644
+--- a/contrib/60-libsigrok.rules
++++ b/contrib/60-libsigrok.rules
+@@ -175,6 +175,9 @@ ATTRS{idVendor}=="0403", ATTRS{idProduct}=="6014", ENV{ID_SIGROK}="1"
+ # ftdi-la (TIAO USB Multi Protocol Adapter (TUMPA))
+ ATTRS{idVendor}=="0403", ATTRS{idProduct}=="8a98", ENV{ID_SIGROK}="1"
+ 
++# Intronix LogicPort LA1034
++ATTRS{idVendor}=="0403", ATTRS{idProduct}=="dc48", ENV{ID_SIGROK}="1"
++
+ # Kecheng KC-330B
+ ATTRS{idVendor}=="1041", ATTRS{idProduct}=="8101", ENV{ID_SIGROK}="1"
+ 
+diff --git a/src/hardware/intronix-logicport/api.c b/src/hardware/intronix-logicport/api.c
+new file mode 100644
+index 00000000..94520f8f
+--- /dev/null
++++ b/src/hardware/intronix-logicport/api.c
+@@ -0,0 +1,373 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Hans Hübner <hans@huebner.org>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <config.h>
++#include <string.h>
++#include "protocol.h"
++
++#define THRESHOLD_MIN	-6.0
++#define THRESHOLD_MAX	6.0
++#define THRESHOLD_STEP	0.1
++
++static const uint32_t scanopts[] = {
++	SR_CONF_CONN,
++};
++
++static const uint32_t drvopts[] = {
++	SR_CONF_LOGIC_ANALYZER,
++};
++
++static const uint32_t devopts[] = {
++	SR_CONF_CONN | SR_CONF_GET,
++	SR_CONF_LIMIT_SAMPLES | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_SAMPLERATE | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_VOLTAGE_THRESHOLD | SR_CONF_GET | SR_CONF_SET | SR_CONF_LIST,
++	SR_CONF_TRIGGER_MATCH | SR_CONF_LIST,
++	SR_CONF_CAPTURE_RATIO | SR_CONF_GET | SR_CONF_SET,
++};
++
++static const int32_t trigger_matches[] = {
++	SR_TRIGGER_ZERO,
++	SR_TRIGGER_ONE,
++	SR_TRIGGER_RISING,
++	SR_TRIGGER_FALLING,
++};
++
++static const uint64_t samplerates[] = {
++	SR_KHZ(1),
++	SR_KHZ(10),
++	SR_KHZ(100),
++	SR_MHZ(1),
++	SR_MHZ(10),
++	SR_MHZ(100),
++	SR_MHZ(200),
++	SR_MHZ(500),
++};
++
++static struct sr_dev_inst *new_device(libusb_device *dev, uint8_t serial_index)
++{
++	struct sr_dev_inst *sdi;
++	struct dev_context *devc;
++	libusb_device_handle *hdl;
++	char serial[64], path[64], name[8];
++	int ret, i;
++
++	ret = libusb_open(dev, &hdl);
++	if (ret < 0) {
++		sr_warn("Cannot open USB device: %s.", libusb_error_name(ret));
++		return NULL;
++	}
++	ret = libusb_get_string_descriptor_ascii(hdl, serial_index,
++		(unsigned char *)serial, sizeof(serial));
++	if (ret < 0)
++		serial[0] = '\0';
++	libusb_close(hdl);
++	if (usb_get_port_path(dev, path, sizeof(path)) < 0)
++		return NULL;
++
++	sdi = g_malloc0(sizeof(*sdi));
++	sdi->status = SR_ST_INACTIVE;
++	sdi->vendor = g_strdup("Intronix");
++	sdi->model = g_strdup("LogicPort LA1034");
++	sdi->serial_num = g_strdup(serial);
++	sdi->connection_id = g_strdup(path);
++	sdi->inst_type = SR_INST_USB;
++	sdi->conn = sr_usb_dev_inst_new(libusb_get_bus_number(dev),
++		libusb_get_device_address(dev), NULL);
++	for (i = 0; i < NUM_CHANNELS; i++) {
++		if (i < 32)
++			g_snprintf(name, sizeof(name), "D%d", i);
++		else
++			g_snprintf(name, sizeof(name), "CLK%d", i - 31);
++		sr_channel_new(sdi, i, SR_CHANNEL_LOGIC, TRUE, name);
++	}
++
++	devc = g_malloc0(sizeof(*devc));
++	devc->samplerate = SR_MHZ(100);
++	devc->capture_ratio = 50;
++	devc->threshold = 1.4;
++	sdi->priv = devc;
++
++	return sdi;
++}
++
++static GSList *scan(struct sr_dev_driver *di, GSList *options)
++{
++	struct drv_context *drvc;
++	struct sr_config *src;
++	struct sr_dev_inst *sdi;
++	struct sr_usb_dev_inst *usb;
++	struct libusb_device_descriptor des;
++	libusb_device **devlist;
++	GSList *devices, *conn_devices, *l;
++	const char *conn;
++	ssize_t count, i;
++
++	drvc = di->context;
++	conn = NULL;
++	for (l = options; l; l = l->next) {
++		src = l->data;
++		if (src->key == SR_CONF_CONN)
++			conn = g_variant_get_string(src->data, NULL);
++	}
++	conn_devices = NULL;
++	if (conn) {
++		conn_devices = sr_usb_find(drvc->sr_ctx->libusb_ctx, conn);
++		if (!conn_devices)
++			return NULL;
++	}
++
++	devices = NULL;
++	count = libusb_get_device_list(drvc->sr_ctx->libusb_ctx, &devlist);
++	for (i = 0; i < count; i++) {
++		if (conn) {
++			for (l = conn_devices; l; l = l->next) {
++				usb = l->data;
++				if (usb->bus == libusb_get_bus_number(devlist[i]) &&
++				    usb->address == libusb_get_device_address(devlist[i]))
++					break;
++			}
++			if (!l)
++				continue;
++		}
++		if (libusb_get_device_descriptor(devlist[i], &des) < 0)
++			continue;
++		if (des.idVendor != LOGICPORT_VID || des.idProduct != LOGICPORT_PID)
++			continue;
++		sdi = new_device(devlist[i], des.iSerialNumber);
++		if (sdi)
++			devices = g_slist_append(devices, sdi);
++	}
++	if (count >= 0)
++		libusb_free_device_list(devlist, 1);
++	g_slist_free_full(conn_devices, (GDestroyNotify)sr_usb_dev_inst_free);
++
++	return std_scan_complete(di, devices);
++}
++
++static int dev_open(struct sr_dev_inst *sdi)
++{
++	struct drv_context *drvc;
++	struct dev_context *devc;
++	struct sr_usb_dev_inst *usb;
++	int ret;
++
++	drvc = sdi->driver->context;
++	devc = sdi->priv;
++	usb = sdi->conn;
++
++	ret = sr_usb_open(drvc->sr_ctx->libusb_ctx, usb);
++	if (ret != SR_OK)
++		return ret;
++	/* The kernel's serial port driver may hold the interface. */
++	(void)libusb_set_auto_detach_kernel_driver(usb->devhdl, 1);
++	ret = libusb_claim_interface(usb->devhdl, USB_INTERFACE);
++	if (ret < 0) {
++		sr_err("Cannot claim USB interface: %s.", libusb_error_name(ret));
++		sr_usb_close(usb);
++		return SR_ERR;
++	}
++	/* The FPGA may run any image, or none. */
++	devc->image = IMAGE_NONE;
++
++	return SR_OK;
++}
++
++static int dev_close(struct sr_dev_inst *sdi)
++{
++	struct sr_usb_dev_inst *usb;
++
++	usb = sdi->conn;
++	if (!usb->devhdl)
++		return SR_ERR_BUG;
++	libusb_release_interface(usb->devhdl, USB_INTERFACE);
++	sr_usb_close(usb);
++
++	return SR_OK;
++}
++
++static int config_get(uint32_t key, GVariant **data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	struct dev_context *devc;
++
++	(void)cg;
++
++	if (!sdi)
++		return SR_ERR_ARG;
++	devc = sdi->priv;
++
++	switch (key) {
++	case SR_CONF_CONN:
++		*data = g_variant_new_string(sdi->connection_id);
++		break;
++	case SR_CONF_LIMIT_SAMPLES:
++		*data = g_variant_new_uint64(devc->limit_samples);
++		break;
++	case SR_CONF_SAMPLERATE:
++		*data = g_variant_new_uint64(devc->samplerate);
++		break;
++	case SR_CONF_VOLTAGE_THRESHOLD:
++		*data = std_gvar_tuple_double(devc->threshold, devc->threshold);
++		break;
++	case SR_CONF_CAPTURE_RATIO:
++		*data = g_variant_new_uint64(devc->capture_ratio);
++		break;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int config_set(uint32_t key, GVariant *data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	struct dev_context *devc;
++	uint64_t value;
++	double low, high;
++
++	(void)cg;
++
++	devc = sdi->priv;
++
++	switch (key) {
++	case SR_CONF_LIMIT_SAMPLES:
++		devc->limit_samples = g_variant_get_uint64(data);
++		break;
++	case SR_CONF_SAMPLERATE:
++		value = g_variant_get_uint64(data);
++		if (!logicport_rate_supported(value))
++			return SR_ERR_SAMPLERATE;
++		devc->samplerate = value;
++		break;
++	case SR_CONF_VOLTAGE_THRESHOLD:
++		g_variant_get(data, "(dd)", &low, &high);
++		low = (low + high) / 2;
++		if (low < THRESHOLD_MIN || low > THRESHOLD_MAX)
++			return SR_ERR_ARG;
++		devc->threshold = low;
++		break;
++	case SR_CONF_CAPTURE_RATIO:
++		value = g_variant_get_uint64(data);
++		if (value > 100)
++			return SR_ERR_ARG;
++		devc->capture_ratio = value;
++		break;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int config_list(uint32_t key, GVariant **data,
++	const struct sr_dev_inst *sdi, const struct sr_channel_group *cg)
++{
++	switch (key) {
++	case SR_CONF_SCAN_OPTIONS:
++	case SR_CONF_DEVICE_OPTIONS:
++		return STD_CONFIG_LIST(key, data, sdi, cg,
++			scanopts, drvopts, devopts);
++	case SR_CONF_LIMIT_SAMPLES:
++		/* Compressed captures get much longer than the memory. */
++		*data = std_gvar_tuple_u64(1, SR_GHZ(1));
++		break;
++	case SR_CONF_SAMPLERATE:
++		*data = std_gvar_samplerates(ARRAY_AND_SIZE(samplerates));
++		break;
++	case SR_CONF_VOLTAGE_THRESHOLD:
++		*data = std_gvar_min_max_step_thresholds(THRESHOLD_MIN,
++			THRESHOLD_MAX, THRESHOLD_STEP);
++		break;
++	case SR_CONF_TRIGGER_MATCH:
++		*data = std_gvar_array_i32(ARRAY_AND_SIZE(trigger_matches));
++		break;
++	default:
++		return SR_ERR_NA;
++	}
++
++	return SR_OK;
++}
++
++static int dev_acquisition_start(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++	const struct sr_channel *ch;
++	const GSList *l;
++	int ret;
++
++	devc = sdi->priv;
++	devc->stop_requested = FALSE;
++	devc->enabled = 0;
++	for (l = sdi->channels; l; l = l->next) {
++		ch = l->data;
++		if (ch->enabled)
++			devc->enabled |= UINT64_C(1) << ch->index;
++	}
++	if (!devc->enabled) {
++		sr_err("No channels are enabled.");
++		return SR_ERR_ARG;
++	}
++
++	ret = logicport_convert_trigger(sdi);
++	if (ret == SR_OK)
++		ret = logicport_load_image(sdi);
++	if (ret == SR_OK)
++		ret = logicport_start(sdi);
++	if (ret != SR_OK)
++		return ret;
++
++	ret = std_session_send_df_header(sdi);
++	if (ret != SR_OK)
++		return ret;
++
++	return sr_session_source_add(sdi->session, -1, 0, 10,
++		logicport_receive_data, (void *)sdi);
++}
++
++static int dev_acquisition_stop(struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++
++	devc = sdi->priv;
++	devc->stop_requested = TRUE;
++
++	return SR_OK;
++}
++
++static struct sr_dev_driver intronix_logicport_driver_info = {
++	.name = "intronix-logicport",
++	.longname = "Intronix LogicPort",
++	.api_version = 1,
++	.init = std_init,
++	.cleanup = std_cleanup,
++	.scan = scan,
++	.dev_list = std_dev_list,
++	.dev_clear = std_dev_clear,
++	.config_get = config_get,
++	.config_set = config_set,
++	.config_list = config_list,
++	.dev_open = dev_open,
++	.dev_close = dev_close,
++	.dev_acquisition_start = dev_acquisition_start,
++	.dev_acquisition_stop = dev_acquisition_stop,
++	.context = NULL,
++};
++SR_REGISTER_DEV_DRIVER(intronix_logicport_driver_info);
+diff --git a/src/hardware/intronix-logicport/protocol.c b/src/hardware/intronix-logicport/protocol.c
+new file mode 100644
+index 00000000..a24527be
+--- /dev/null
++++ b/src/hardware/intronix-logicport/protocol.c
+@@ -0,0 +1,944 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Hans Hübner <hans@huebner.org>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <config.h>
++#include <string.h>
++#include "protocol.h"
++
++/*
++ * The device is an FT245BM USB FIFO in front of an Altera Cyclone FPGA.
++ *
++ * The FPGA is configured by bit-banging its passive serial interface.
++ * After that the FIFO carries register requests, each of which gets a reply
++ * with a running sequence number:
++ *
++ *   c1 addr16 len16 data...	write
++ *   c2 addr16 len16		read
++ *   c3 bank16 00 00		select a register bank
++ *
++ * Addresses and lengths are little endian, lengths are minus one.
++ */
++
++#define EP_IN			0x81
++#define EP_OUT			0x02
++#define USB_TIMEOUT_MS		1000
++#define USB_PACKET_SIZE		64
++#define FTDI_STATUS_SIZE	2
++
++#define FTDI_RESET		0x00
++#define FTDI_SET_BAUDRATE	0x03
++#define FTDI_SET_LATENCY	0x09
++#define FTDI_SET_BITMODE	0x0b
++#define FTDI_READ_PINS		0x0c
++
++#define FTDI_RESET_PURGE_RX	1
++#define FTDI_RESET_PURGE_TX	2
++#define FTDI_BITMODE_FIFO	0x0000
++#define FTDI_BITMODE_BITBANG	0x0100
++#define FTDI_BAUD_460800	0x4006
++
++#define PIN_DATA0		(1 << 0)
++#define PIN_DCLK		(1 << 1)
++#define PIN_NCONFIG		(1 << 2)
++#define PIN_NSTATUS		(1 << 3)
++#define PIN_CONF_DONE		(1 << 4)
++
++#define FIRMWARE_200MHZ		"intronix-logicport-200mhz.fw"
++#define FIRMWARE_500MHZ		"intronix-logicport-500mhz.fw"
++#define FIRMWARE_MAX_SIZE	(256 * 1024)
++#define BITBANG_CHUNK_SIZE	10000
++
++#define OP_WRITE		0xc1
++#define OP_READ			0xc2
++#define OP_SELECT		0xc3
++#define REPLY_HEADER_SIZE	3
++#define MAX_WRITE_SIZE		8
++
++#define BANK_CONTROL		0x0010
++#define CONTROL_STATUS		0x00
++#define CONTROL_APPLY		0x02
++#define CONTROL_RUN		0x03
++#define CONTROL_PRE_SLOTS	0x04
++#define CONTROL_POST_SLOTS	0x06
++#define CONTROL_THRESHOLD	0x08
++#define CONTROL_IDENT		0x0f
++#define STATUS_DONE		(1 << 0)
++
++#define BANK_TRIGGER_A		0x0020
++#define BANK_TRIGGER_B		0x0040
++#define TRIGGER_PATTERN_MASK	0x00
++#define TRIGGER_PATTERN_VALUE	0x05
++#define TRIGGER_USE_PATTERN	0x14
++#define TRIGGER_MODE		0x16
++#define TRIGGER_COUNT		0x17
++#define TRIGGER_RISING		0x29
++#define TRIGGER_FALLING		0x2e
++#define TRIGGER_MODE_PATTERN	1	/* The pattern becomes true. */
++#define TRIGGER_MODE_EDGE	3	/* An edge, while the pattern is true. */
++
++#define BANK_CHANNELS		0x0100
++#define CHANNELS_APPLY		0x02
++#define CHANNELS_ENABLED	0x03
++
++#define BANK_MEMORY		0x0200
++#define MEMORY_POINTER		0x0000
++#define MEMORY_PLANE(n)		((n) << 12)
++#define PLANE_FLAGS		9
++#define FLAG_TRIGGERED		(1 << 0)
++#define FLAG_CLOCKS_SHIFT	1
++#define FLAG_CLOCKS_MASK	0x3
++#define FLAG_REPEAT		(1 << 3)
++
++#define BANK_CLOCK		0x2000
++#define CLOCK_RATE		0x00
++#define CLOCK_DIVIDER		0x01
++
++/* The register value at 0V, and its change per volt. */
++#define THRESHOLD_ZERO		482
++#define THRESHOLD_PER_VOLT	70
++
++struct image_info {
++	const char *firmware;
++	uint8_t ident;
++	unsigned int slots;
++	/* Pre- and post-trigger slots add up to this, with this many extra pre. */
++	unsigned int split_total;
++	unsigned int split_extra;
++	/* The trigger comes this many samples before the first flagged one. */
++	unsigned int trigger_offset;
++	/* That distance varies by up to this many samples. */
++	unsigned int trigger_jitter;
++};
++
++static const struct image_info images[] = {
++	[IMAGE_200MHZ] = { FIRMWARE_200MHZ, 0x17, 2048, 2048, 16, 7, 0 },
++	[IMAGE_500MHZ] = { FIRMWARE_500MHZ, 0x16, 1024, 1026, 20, 24, 3 },
++};
++
++struct rate_info {
++	uint64_t samplerate;
++	enum logicport_image image;
++	uint8_t code;
++};
++
++static const struct rate_info rates[] = {
++	{ SR_KHZ(1), IMAGE_200MHZ, 0x61 },
++	{ SR_KHZ(10), IMAGE_200MHZ, 0x51 },
++	{ SR_KHZ(100), IMAGE_200MHZ, 0x41 },
++	{ SR_MHZ(1), IMAGE_200MHZ, 0x31 },
++	{ SR_MHZ(10), IMAGE_200MHZ, 0x21 },
++	{ SR_MHZ(100), IMAGE_200MHZ, 0x11 },
++	{ SR_MHZ(200), IMAGE_200MHZ, 0x01 },
++	{ SR_MHZ(500), IMAGE_500MHZ, 0x00 },
++};
++
++static const struct rate_info *find_rate(uint64_t samplerate)
++{
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(rates); i++) {
++		if (rates[i].samplerate == samplerate)
++			return &rates[i];
++	}
++
++	return NULL;
++}
++
++SR_PRIV gboolean logicport_rate_supported(uint64_t samplerate)
++{
++	return find_rate(samplerate) != NULL;
++}
++
++/* USB and FTDI layer. */
++
++static int lp_ftdi_request(const struct sr_dev_inst *sdi, uint8_t request,
++	uint16_t value)
++{
++	struct sr_usb_dev_inst *usb;
++	int ret;
++
++	usb = sdi->conn;
++	ret = libusb_control_transfer(usb->devhdl,
++		LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_OUT,
++		request, value, 0, NULL, 0, USB_TIMEOUT_MS);
++	if (ret < 0) {
++		sr_err("FTDI request 0x%02x failed: %s.", request,
++			libusb_error_name(ret));
++		return SR_ERR_IO;
++	}
++
++	return SR_OK;
++}
++
++static int lp_ftdi_read_pins(const struct sr_dev_inst *sdi, uint8_t *pins)
++{
++	struct sr_usb_dev_inst *usb;
++	int ret;
++
++	usb = sdi->conn;
++	ret = libusb_control_transfer(usb->devhdl,
++		LIBUSB_REQUEST_TYPE_VENDOR | LIBUSB_ENDPOINT_IN,
++		FTDI_READ_PINS, 0, 0, pins, 1, USB_TIMEOUT_MS);
++	if (ret != 1) {
++		sr_err("Cannot read pins: %s.",
++			ret < 0 ? libusb_error_name(ret) : "no data");
++		return SR_ERR_IO;
++	}
++
++	return SR_OK;
++}
++
++static int lp_ftdi_purge(const struct sr_dev_inst *sdi)
++{
++	int ret;
++
++	ret = lp_ftdi_request(sdi, FTDI_RESET, FTDI_RESET_PURGE_RX);
++	if (ret != SR_OK)
++		return ret;
++
++	return lp_ftdi_request(sdi, FTDI_RESET, FTDI_RESET_PURGE_TX);
++}
++
++static int usb_write(const struct sr_dev_inst *sdi, const uint8_t *data,
++	size_t length)
++{
++	struct sr_usb_dev_inst *usb;
++	int ret, done;
++
++	usb = sdi->conn;
++	while (length) {
++		done = 0;
++		ret = libusb_bulk_transfer(usb->devhdl, EP_OUT,
++			(unsigned char *)data, length, &done, USB_TIMEOUT_MS);
++		if (ret < 0) {
++			sr_err("USB write failed: %s.", libusb_error_name(ret));
++			return SR_ERR_IO;
++		}
++		data += done;
++		length -= done;
++	}
++
++	return SR_OK;
++}
++
++/*
++ * Read up to length bytes of payload, dropping the status bytes at the start
++ * of each USB packet. Returns the number of bytes or a negative error code.
++ */
++static int usb_read(const struct sr_dev_inst *sdi, uint8_t *data,
++	size_t length, unsigned int timeout_ms)
++{
++	struct sr_usb_dev_inst *usb;
++	uint8_t buf[USB_PACKET_SIZE * 32];
++	size_t have, pos, chunk;
++	int64_t deadline;
++	int ret, done;
++
++	usb = sdi->conn;
++	have = 0;
++	deadline = g_get_monotonic_time() + timeout_ms * INT64_C(1000);
++	while (have < length && g_get_monotonic_time() < deadline) {
++		done = 0;
++		ret = libusb_bulk_transfer(usb->devhdl, EP_IN, buf, sizeof(buf),
++			&done, timeout_ms);
++		if (ret < 0 && ret != LIBUSB_ERROR_TIMEOUT) {
++			sr_err("USB read failed: %s.", libusb_error_name(ret));
++			return SR_ERR_IO;
++		}
++		for (pos = 0; pos < (size_t)done; pos += USB_PACKET_SIZE) {
++			chunk = MIN((size_t)done - pos, USB_PACKET_SIZE);
++			if (chunk <= FTDI_STATUS_SIZE)
++				continue;
++			chunk -= FTDI_STATUS_SIZE;
++			chunk = MIN(chunk, length - have);
++			memcpy(&data[have], &buf[pos + FTDI_STATUS_SIZE], chunk);
++			have += chunk;
++		}
++	}
++
++	return have;
++}
++
++/* Register layer. */
++
++static int read_reply(const struct sr_dev_inst *sdi, uint8_t op,
++	uint8_t *data, size_t length)
++{
++	struct dev_context *devc;
++	uint8_t reply[REPLY_HEADER_SIZE + NUM_SLOTS];
++	uint16_t sequence;
++	int ret;
++
++	devc = sdi->priv;
++	ret = usb_read(sdi, reply, REPLY_HEADER_SIZE + length, USB_TIMEOUT_MS);
++	if (ret < 0)
++		return ret;
++	if ((size_t)ret != REPLY_HEADER_SIZE + length || reply[0] != op) {
++		sr_dbg("Bad reply to request 0x%02x, got %d bytes.", op, ret);
++		return SR_ERR_DATA;
++	}
++	sequence = read_u16be(&reply[1]);
++	if (devc->have_sequence && sequence != (uint16_t)(devc->sequence + 1)) {
++		sr_err("Lost a reply, sequence number %u after %u.",
++			sequence, devc->sequence);
++		return SR_ERR_DATA;
++	}
++	devc->have_sequence = TRUE;
++	devc->sequence = sequence;
++	if (length)
++		memcpy(data, &reply[REPLY_HEADER_SIZE], length);
++
++	return SR_OK;
++}
++
++static int request(const struct sr_dev_inst *sdi, uint8_t op, uint16_t addr,
++	uint16_t length_field, const uint8_t *wrdata, size_t wrlength,
++	uint8_t *rddata, size_t rdlength)
++{
++	uint8_t buf[5 + MAX_WRITE_SIZE], *wrptr;
++	int ret;
++
++	wrptr = buf;
++	write_u8_inc(&wrptr, op);
++	write_u16le_inc(&wrptr, addr);
++	write_u16le_inc(&wrptr, length_field);
++	if (wrlength)
++		memcpy(wrptr, wrdata, wrlength);
++	ret = usb_write(sdi, buf, 5 + wrlength);
++	if (ret != SR_OK)
++		return ret;
++
++	return read_reply(sdi, op, rddata, rdlength);
++}
++
++static int select_bank(const struct sr_dev_inst *sdi, uint16_t bank)
++{
++	return request(sdi, OP_SELECT, bank, 0, NULL, 0, NULL, 0);
++}
++
++static int read_regs(const struct sr_dev_inst *sdi, uint16_t addr,
++	uint8_t *data, size_t length)
++{
++	return request(sdi, OP_READ, addr, length - 1, NULL, 0, data, length);
++}
++
++/* A register write, value is sent as length bytes in little endian format. */
++struct reg_write {
++	uint16_t addr;
++	uint8_t length;
++	uint64_t value;
++};
++
++static int write_bank(const struct sr_dev_inst *sdi, uint16_t bank,
++	const struct reg_write *regs, size_t count)
++{
++	uint8_t data[MAX_WRITE_SIZE];
++	size_t i;
++	int ret;
++
++	ret = select_bank(sdi, bank);
++	for (i = 0; ret == SR_OK && i < count; i++) {
++		write_u64le(data, regs[i].value);
++		ret = request(sdi, OP_WRITE, regs[i].addr, regs[i].length - 1,
++			data, regs[i].length, NULL, 0);
++	}
++
++	return ret;
++}
++
++/* Flush the request parser of a configured FPGA, and identify its image. */
++static int connect_fpga(const struct sr_dev_inst *sdi, int attempts,
++	uint8_t *ident)
++{
++	struct dev_context *devc;
++	uint8_t *zeros, buf[USB_PACKET_SIZE], one;
++	int ret, i;
++
++	devc = sdi->priv;
++	ret = lp_ftdi_request(sdi, FTDI_SET_BITMODE, FTDI_BITMODE_FIFO);
++	if (ret == SR_OK)
++		ret = lp_ftdi_request(sdi, FTDI_SET_LATENCY, 2);
++	if (ret == SR_OK)
++		ret = lp_ftdi_purge(sdi);
++	if (ret != SR_OK)
++		return ret;
++
++	zeros = g_malloc0(BITBANG_CHUNK_SIZE);
++	one = 1;
++	ret = SR_ERR_DATA;
++	while (attempts--) {
++		ret = SR_OK;
++		for (i = 0; ret == SR_OK && i < 2; i++)
++			ret = usb_write(sdi, zeros, BITBANG_CHUNK_SIZE);
++		if (ret == SR_OK)
++			ret = usb_write(sdi, &one, sizeof(one));
++		if (ret != SR_OK)
++			break;
++		(void)usb_read(sdi, buf, sizeof(buf), 50);
++		devc->have_sequence = FALSE;
++		ret = select_bank(sdi, BANK_CONTROL);
++		if (ret == SR_OK)
++			ret = read_regs(sdi, CONTROL_IDENT, ident, 1);
++		if (ret == SR_OK)
++			break;
++	}
++	g_free(zeros);
++
++	return ret;
++}
++
++/* Send the image with the FT245BM in bit-bang mode. */
++static int bitbang_image(const struct sr_dev_inst *sdi, const uint8_t *image,
++	size_t size)
++{
++	uint8_t *clocks, *wrptr, byte, pins;
++	size_t length, pos, chunk, i;
++	int bit, ret;
++
++	byte = 0;
++	if ((ret = usb_write(sdi, &byte, 1)) != SR_OK)
++		return ret;
++	g_usleep(20 * 1000);
++	if ((ret = lp_ftdi_read_pins(sdi, &pins)) != SR_OK)
++		return ret;
++	if (pins & (PIN_NSTATUS | PIN_CONF_DONE)) {
++		sr_err("The FPGA does not enter reset, pins 0x%02x.", pins);
++		return SR_ERR;
++	}
++	byte = PIN_NCONFIG;
++	if ((ret = usb_write(sdi, &byte, 1)) != SR_OK)
++		return ret;
++	g_usleep(20 * 1000);
++	if ((ret = lp_ftdi_read_pins(sdi, &pins)) != SR_OK)
++		return ret;
++	if ((pins & (PIN_NSTATUS | PIN_CONF_DONE)) != PIN_NSTATUS) {
++		sr_err("The FPGA does not accept data, pins 0x%02x.", pins);
++		return SR_ERR;
++	}
++
++	length = size * 8 * 2;
++	clocks = g_malloc(length);
++	wrptr = clocks;
++	for (i = 0; i < size; i++) {
++		for (bit = 0; bit < 8; bit++) {
++			byte = PIN_NCONFIG;
++			if (image[i] & (1 << bit))
++				byte |= PIN_DATA0;
++			*wrptr++ = byte;
++			*wrptr++ = byte | PIN_DCLK;
++		}
++	}
++	for (pos = 0; ret == SR_OK && pos < length; pos += chunk) {
++		chunk = MIN(length - pos, BITBANG_CHUNK_SIZE);
++		ret = usb_write(sdi, &clocks[pos], chunk);
++		if (ret == SR_OK)
++			ret = lp_ftdi_read_pins(sdi, &pins);
++		if (ret == SR_OK && !(pins & PIN_NSTATUS)) {
++			sr_err("The FPGA reports a configuration error.");
++			ret = SR_ERR;
++		}
++	}
++	g_free(clocks);
++	if (ret != SR_OK)
++		return ret;
++
++	g_usleep(50 * 1000);
++	if ((ret = lp_ftdi_read_pins(sdi, &pins)) != SR_OK)
++		return ret;
++	if (!(pins & PIN_CONF_DONE)) {
++		sr_err("The FPGA is not configured after the upload.");
++		return SR_ERR;
++	}
++
++	return SR_OK;
++}
++
++/* Make sure that the FPGA runs the image for the current samplerate. */
++SR_PRIV int logicport_load_image(const struct sr_dev_inst *sdi)
++{
++	static const struct reg_write release[] = {
++		{ CONTROL_STATUS, 1, 0 },
++	};
++	struct drv_context *drvc;
++	struct dev_context *devc;
++	const struct rate_info *rate;
++	const char *name;
++	uint8_t *image, ident;
++	size_t size;
++	int ret;
++
++	drvc = sdi->driver->context;
++	devc = sdi->priv;
++	rate = find_rate(devc->samplerate);
++	if (!rate)
++		return SR_ERR_SAMPLERATE;
++	if (devc->image == rate->image)
++		return SR_OK;
++
++	/* The FPGA keeps its image while the device is powered. */
++	if (connect_fpga(sdi, 1, &ident) == SR_OK) {
++		sr_dbg("The FPGA runs image 0x%02x.", ident);
++		if (ident == images[rate->image].ident) {
++			devc->image = rate->image;
++			return SR_OK;
++		}
++		/* A running FPGA only accepts a new image after this write. */
++		(void)write_bank(sdi, BANK_CONTROL, ARRAY_AND_SIZE(release));
++	}
++	devc->image = IMAGE_NONE;
++
++	name = images[rate->image].firmware;
++	image = sr_resource_load(drvc->sr_ctx, SR_RESOURCE_FIRMWARE, name,
++		&size, FIRMWARE_MAX_SIZE);
++	if (!image) {
++		sr_err("Cannot load firmware file '%s'.", name);
++		return SR_ERR;
++	}
++	sr_info("Uploading '%s'.", name);
++
++	ret = lp_ftdi_request(sdi, FTDI_RESET, 0);
++	if (ret == SR_OK)
++		ret = lp_ftdi_purge(sdi);
++	if (ret == SR_OK)
++		ret = lp_ftdi_request(sdi, FTDI_SET_BAUDRATE, FTDI_BAUD_460800);
++	if (ret == SR_OK)
++		ret = lp_ftdi_request(sdi, FTDI_SET_BITMODE, FTDI_BITMODE_BITBANG |
++			PIN_DATA0 | PIN_DCLK | PIN_NCONFIG);
++	if (ret == SR_OK)
++		ret = bitbang_image(sdi, image, size);
++	g_free(image);
++	(void)lp_ftdi_request(sdi, FTDI_SET_BITMODE, FTDI_BITMODE_FIFO);
++	if (ret != SR_OK)
++		return ret;
++
++	ret = connect_fpga(sdi, 5, &ident);
++	if (ret != SR_OK) {
++		sr_err("The FPGA does not answer after the upload.");
++		return ret;
++	}
++	if (ident != images[rate->image].ident) {
++		sr_err("Unexpected FPGA identification 0x%02x.", ident);
++		return SR_ERR_DATA;
++	}
++	devc->image = rate->image;
++
++	return SR_OK;
++}
++
++/* Translate the session's trigger. The hardware ORs edges, so allow one. */
++SR_PRIV int logicport_convert_trigger(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++	struct sr_trigger *trigger;
++	struct sr_trigger_stage *stage;
++	struct sr_trigger_match *match;
++	const GSList *l;
++	uint64_t bit;
++
++	devc = sdi->priv;
++	devc->trigger_mask = 0;
++	devc->trigger_value = 0;
++	devc->trigger_rising = 0;
++	devc->trigger_falling = 0;
++
++	trigger = sr_session_trigger_get(sdi->session);
++	if (!trigger || !trigger->stages)
++		return SR_OK;
++	if (trigger->stages->next) {
++		sr_err("Only one trigger stage is supported.");
++		return SR_ERR_NA;
++	}
++
++	stage = trigger->stages->data;
++	for (l = stage->matches; l; l = l->next) {
++		match = l->data;
++		if (!match->channel->enabled)
++			continue;
++		bit = UINT64_C(1) << match->channel->index;
++		switch (match->match) {
++		case SR_TRIGGER_ONE:
++			devc->trigger_value |= bit;
++			/* FALLTHROUGH */
++		case SR_TRIGGER_ZERO:
++			devc->trigger_mask |= bit;
++			break;
++		case SR_TRIGGER_RISING:
++		case SR_TRIGGER_FALLING:
++			if (devc->trigger_rising || devc->trigger_falling) {
++				sr_err("Only one edge trigger is supported.");
++				return SR_ERR_NA;
++			}
++			if (match->match == SR_TRIGGER_RISING)
++				devc->trigger_rising = bit;
++			else
++				devc->trigger_falling = bit;
++			break;
++		default:
++			return SR_ERR_NA;
++		}
++	}
++
++	return SR_OK;
++}
++
++static gboolean have_trigger(const struct dev_context *devc)
++{
++	return devc->trigger_mask || devc->trigger_rising ||
++		devc->trigger_falling;
++}
++
++SR_PRIV int logicport_start(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++	const struct rate_info *rate;
++	const struct image_info *image;
++	unsigned int pre, threshold, mode;
++	int ret;
++
++	devc = sdi->priv;
++	rate = find_rate(devc->samplerate);
++	if (!rate)
++		return SR_ERR_SAMPLERATE;
++	image = &images[rate->image];
++
++	pre = image->slots * devc->capture_ratio / 100 + image->split_extra;
++	pre = MIN(pre, image->split_total - 1);
++	threshold = THRESHOLD_ZERO + THRESHOLD_PER_VOLT * devc->threshold + 0.5;
++	mode = devc->trigger_rising || devc->trigger_falling ?
++		TRIGGER_MODE_EDGE : TRIGGER_MODE_PATTERN;
++
++	const struct reg_write clock[] = {
++		{ CLOCK_RATE, 1, rate->code },
++		{ CLOCK_DIVIDER, 1, 0 },
++	};
++	const struct reg_write channels[] = {
++		{ 0x00, 1, 0x14 },
++		{ CHANNELS_APPLY, 1, 0 },
++		{ CHANNELS_ENABLED, 5, devc->enabled },
++		{ 0x08, 5, 0 },
++		{ CHANNELS_APPLY, 1, 1 },
++		{ 0x01, 1, 0 },
++	};
++	const struct reg_write stop[] = {
++		{ CONTROL_RUN, 1, 0 },
++		{ CONTROL_APPLY, 1, 1 },
++	};
++	const struct reg_write trigger_a[] = {
++		{ TRIGGER_PATTERN_MASK, 5, devc->trigger_mask },
++		{ TRIGGER_PATTERN_VALUE, 5, devc->trigger_value },
++		{ TRIGGER_RISING, 5, devc->trigger_rising },
++		{ TRIGGER_FALLING, 5, devc->trigger_falling },
++		{ 0x18, 1, 0 },
++		{ 0x19, 1, 0 },
++		{ 0x0e, 4, 0 },
++		{ 0x0a, 4, 0 },
++		{ TRIGGER_USE_PATTERN, 1, devc->trigger_mask != 0 },
++		{ TRIGGER_MODE, 1, mode },
++		/* A count of zero triggers immediately. */
++		{ TRIGGER_COUNT, 1, have_trigger(devc) },
++	};
++	const struct reg_write trigger_b[] = {
++		{ 0x18, 1, 0 },
++		{ 0x19, 1, 0 },
++		{ 0x0e, 4, 0 },
++		{ 0x0a, 4, 0 },
++		{ TRIGGER_USE_PATTERN, 1, 0 },
++		{ TRIGGER_MODE, 1, 0 },
++		{ TRIGGER_COUNT, 1, 0 },
++	};
++	const struct reg_write run[] = {
++		{ 0x0d, 1, 1 },
++		{ CONTROL_THRESHOLD, 2, threshold },
++		{ CONTROL_PRE_SLOTS, 2, pre },
++		{ CONTROL_POST_SLOTS, 2, image->split_total - pre },
++		{ CONTROL_RUN, 1, 1 },
++		{ CONTROL_APPLY, 1, 1 },
++	};
++
++	ret = write_bank(sdi, BANK_CLOCK, ARRAY_AND_SIZE(clock));
++	if (ret == SR_OK)
++		ret = write_bank(sdi, BANK_CHANNELS, ARRAY_AND_SIZE(channels));
++	if (ret == SR_OK)
++		ret = write_bank(sdi, BANK_CONTROL, ARRAY_AND_SIZE(stop));
++	if (ret == SR_OK)
++		ret = write_bank(sdi, BANK_TRIGGER_A, ARRAY_AND_SIZE(trigger_a));
++	if (ret == SR_OK)
++		ret = write_bank(sdi, BANK_TRIGGER_B, ARRAY_AND_SIZE(trigger_b));
++	if (ret == SR_OK)
++		ret = write_bank(sdi, BANK_CONTROL, ARRAY_AND_SIZE(run));
++
++	return ret;
++}
++
++static int stop_device(const struct sr_dev_inst *sdi)
++{
++	static const struct reg_write stop[] = {
++		{ CONTROL_RUN, 1, 0 },
++		{ CONTROL_APPLY, 1, 1 },
++	};
++
++	return write_bank(sdi, BANK_CONTROL, ARRAY_AND_SIZE(stop));
++}
++
++static void add_sample(struct dev_context *devc, const uint8_t *planes,
++	size_t slot, uint8_t flags, gboolean *triggered)
++{
++	struct logicport_run *run;
++	uint64_t sample;
++
++	if ((flags & FLAG_TRIGGERED) && !*triggered)
++		*triggered = TRUE;
++	if (!*triggered)
++		devc->flagged_at++;
++
++	sample = (flags >> FLAG_CLOCKS_SHIFT) & FLAG_CLOCKS_MASK;
++	sample = sample << 8 | planes[3 * NUM_SLOTS + slot];
++	sample = sample << 8 | planes[2 * NUM_SLOTS + slot];
++	sample = sample << 8 | planes[1 * NUM_SLOTS + slot];
++	sample = sample << 8 | planes[0 * NUM_SLOTS + slot];
++
++	run = &devc->runs[devc->num_runs++];
++	run->sample = sample & devc->enabled;
++	run->length = 1;
++}
++
++/* Read the sample memory, which is a ring, in time order. */
++static int read_memory(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++	const struct image_info *image;
++	uint8_t pointer[2], flag, *data, *flags;
++	size_t count, slot, plane, num_planes;
++	uint16_t oldest;
++	uint64_t repeats;
++	gboolean fast, triggered;
++	int ret;
++
++	devc = sdi->priv;
++	image = &images[devc->image];
++	fast = devc->image == IMAGE_500MHZ;
++	devc->num_runs = 0;
++	devc->flagged_at = 0;
++
++	ret = select_bank(sdi, BANK_MEMORY);
++	if (ret == SR_OK)
++		ret = read_regs(sdi, MEMORY_POINTER, pointer, sizeof(pointer));
++	if (ret != SR_OK)
++		return ret;
++	oldest = (read_u16le(pointer) + 1) % image->slots;
++	count = image->slots;
++	if (!fast) {
++		/* Skip the repeat count of a sample which is overwritten. */
++		ret = read_regs(sdi, MEMORY_PLANE(PLANE_FLAGS) | oldest, &flag, 1);
++		if (ret != SR_OK)
++			return ret;
++		if (flag & FLAG_REPEAT) {
++			oldest = (oldest + 1) % image->slots;
++			count--;
++		}
++	}
++
++	num_planes = fast ? 8 : 4;
++	data = g_malloc0((num_planes + 1) * NUM_SLOTS);
++	for (plane = 0; ret == SR_OK && plane < num_planes; plane++)
++		ret = read_regs(sdi, MEMORY_PLANE(plane + 1) | oldest,
++			&data[plane * NUM_SLOTS], count);
++	flags = &data[num_planes * NUM_SLOTS];
++	if (ret == SR_OK)
++		ret = read_regs(sdi, MEMORY_PLANE(PLANE_FLAGS) | oldest,
++			flags, count);
++
++	triggered = FALSE;
++	for (slot = 0; ret == SR_OK && slot < count; slot++) {
++		if (fast) {
++			add_sample(devc, data, slot, flags[slot] & 0xf,
++				&triggered);
++			add_sample(devc, &data[4 * NUM_SLOTS], slot,
++				flags[slot] >> 4, &triggered);
++		} else if (flags[slot] & FLAG_REPEAT) {
++			if (!devc->num_runs)
++				continue;
++			repeats = data[3 * NUM_SLOTS + slot];
++			repeats = repeats << 8 | data[2 * NUM_SLOTS + slot];
++			repeats = repeats << 8 | data[1 * NUM_SLOTS + slot];
++			repeats = repeats << 8 | data[0 * NUM_SLOTS + slot];
++			repeats++;
++			devc->runs[devc->num_runs - 1].length += repeats;
++			if (!triggered)
++				devc->flagged_at += repeats;
++		} else {
++			add_sample(devc, data, slot, flags[slot], &triggered);
++		}
++	}
++	g_free(data);
++
++	return ret;
++}
++
++/* Whether the trigger condition becomes true from one sample to the next. */
++static gboolean is_trigger(const struct dev_context *devc, uint64_t previous,
++	uint64_t sample)
++{
++	uint64_t edges;
++
++	if ((sample & devc->trigger_mask) != devc->trigger_value)
++		return FALSE;
++	edges = (~previous & sample & devc->trigger_rising) |
++		(previous & ~sample & devc->trigger_falling);
++	if (devc->trigger_rising || devc->trigger_falling)
++		return edges != 0;
++
++	return (previous & devc->trigger_mask) != devc->trigger_value;
++}
++
++/*
++ * Get the position of the sample which triggered. Where the hardware is not
++ * exact about it, look for the condition around the nominal position. Those
++ * samples are uncompressed, so that each run holds one of them.
++ */
++static uint64_t trigger_position(const struct dev_context *devc)
++{
++	const struct image_info *image;
++	uint64_t nominal, pos;
++	unsigned int distance;
++	int side;
++
++	image = &images[devc->image];
++	if (devc->flagged_at <= image->trigger_offset)
++		return 0;
++	nominal = devc->flagged_at - image->trigger_offset;
++	if (!image->trigger_jitter)
++		return nominal;
++
++	for (distance = 0; distance <= image->trigger_jitter; distance++) {
++		for (side = -1; side <= 1; side += 2) {
++			if (side < 0 && nominal <= distance)
++				continue;
++			pos = side < 0 ? nominal - distance : nominal + distance;
++			if (pos < devc->num_runs && is_trigger(devc,
++					devc->runs[pos - 1].sample,
++					devc->runs[pos].sample))
++				return pos;
++		}
++	}
++
++	return nominal;
++}
++
++/*
++ * Send the samples and the trigger position. A sample limit selects a window
++ * around the trigger, according to the capture ratio.
++ */
++static int send_samples(const struct sr_dev_inst *sdi)
++{
++	struct dev_context *devc;
++	struct feed_queue_logic *queue;
++	const struct logicport_run *run;
++	uint64_t total, trigger, first, last, pos, from, to, part;
++	uint8_t unit[8];
++	gboolean use_trigger;
++	size_t i;
++	int ret;
++
++	devc = sdi->priv;
++	total = 0;
++	for (i = 0; i < devc->num_runs; i++)
++		total += devc->runs[i].length;
++
++	use_trigger = have_trigger(devc);
++	trigger = trigger_position(devc);
++
++	first = 0;
++	last = total;
++	if (devc->limit_samples && devc->limit_samples < total) {
++		if (use_trigger) {
++			part = devc->limit_samples / 100 * devc->capture_ratio +
++				devc->limit_samples % 100 * devc->capture_ratio / 100;
++			first = trigger > part ? trigger - part : 0;
++			first = MIN(first, total - devc->limit_samples);
++		}
++		last = first + devc->limit_samples;
++	}
++	sr_dbg("%" PRIu64 " samples in %zu runs, trigger at %" PRIu64
++		", sending %" PRIu64 " to %" PRIu64 ".",
++		total, devc->num_runs, trigger, first, last);
++
++	queue = feed_queue_logic_alloc(sdi, 64 * 1024, UNIT_SIZE);
++	if (!queue)
++		return SR_ERR_MALLOC;
++	ret = SR_OK;
++	pos = 0;
++	for (i = 0; ret == SR_OK && i < devc->num_runs && pos < last; i++) {
++		run = &devc->runs[i];
++		from = MAX(pos, first);
++		to = MIN(pos + run->length, last);
++		pos += run->length;
++		if (from >= to)
++			continue;
++		write_u64le(unit, run->sample);
++		if (use_trigger && trigger >= from && trigger < to) {
++			if (trigger > from)
++				ret = feed_queue_logic_submit_one(queue, unit,
++					trigger - from);
++			if (ret == SR_OK)
++				ret = feed_queue_logic_send_trigger(queue);
++			from = trigger;
++		}
++		if (ret == SR_OK)
++			ret = feed_queue_logic_submit_one(queue, unit, to - from);
++	}
++	if (ret == SR_OK)
++		ret = feed_queue_logic_flush(queue);
++	feed_queue_logic_free(queue);
++
++	return ret;
++}
++
++SR_PRIV int logicport_receive_data(int fd, int revents, void *cb_data)
++{
++	const struct sr_dev_inst *sdi;
++	struct dev_context *devc;
++	uint8_t status;
++	int ret;
++
++	(void)fd;
++	(void)revents;
++
++	sdi = cb_data;
++	devc = sdi->priv;
++
++	ret = SR_OK;
++	if (!devc->stop_requested) {
++		ret = read_regs(sdi, CONTROL_STATUS, &status, 1);
++		if (ret == SR_OK && !(status & STATUS_DONE))
++			return TRUE;
++		if (ret == SR_OK)
++			ret = read_memory(sdi);
++		if (ret == SR_OK)
++			ret = send_samples(sdi);
++		if (ret != SR_OK)
++			sr_err("Acquisition failed: %s.", sr_strerror(ret));
++	}
++
++	(void)stop_device(sdi);
++	sr_session_source_remove(sdi->session, -1);
++	std_session_send_df_end(sdi);
++
++	return TRUE;
++}
+diff --git a/src/hardware/intronix-logicport/protocol.h b/src/hardware/intronix-logicport/protocol.h
+new file mode 100644
+index 00000000..727e6686
+--- /dev/null
++++ b/src/hardware/intronix-logicport/protocol.h
+@@ -0,0 +1,85 @@
++/*
++ * This file is part of the libsigrok project.
++ *
++ * Copyright (C) 2026 Hans Hübner <hans@huebner.org>
++ *
++ * This program is free software: you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation, either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#ifndef LIBSIGROK_HARDWARE_INTRONIX_LOGICPORT_PROTOCOL_H
++#define LIBSIGROK_HARDWARE_INTRONIX_LOGICPORT_PROTOCOL_H
++
++#include <glib.h>
++#include <libusb.h>
++#include <stdint.h>
++#include <libsigrok/libsigrok.h>
++#include "libsigrok-internal.h"
++
++#define LOG_PREFIX "intronix-logicport"
++
++#define LOGICPORT_VID		0x0403
++#define LOGICPORT_PID		0xdc48
++#define USB_INTERFACE		0
++
++#define NUM_CHANNELS		34
++#define ALL_CHANNELS		((UINT64_C(1) << NUM_CHANNELS) - 1)
++#define UNIT_SIZE		5
++
++/* Slots in sample memory, and the most samples a readout can hold. */
++#define NUM_SLOTS		2048
++
++enum logicport_image {
++	IMAGE_NONE,
++	IMAGE_200MHZ,	/* Up to 200MHz, compresses. */
++	IMAGE_500MHZ,	/* 500MHz only, two samples per slot. */
++};
++
++/* A sample and how long it lasted. */
++struct logicport_run {
++	uint64_t sample;
++	uint64_t length;
++};
++
++struct dev_context {
++	enum logicport_image image;
++
++	uint64_t samplerate;
++	uint64_t limit_samples;
++	uint64_t capture_ratio;
++	double threshold;
++
++	/* Bit masks, D0-D31 are bits 0-31, CLK1 and CLK2 are 32 and 33. */
++	uint64_t enabled;
++	uint64_t trigger_mask;
++	uint64_t trigger_value;
++	uint64_t trigger_rising;
++	uint64_t trigger_falling;
++
++	struct logicport_run runs[NUM_SLOTS];
++	size_t num_runs;
++	/* Samples before the first one which the hardware flags as triggered. */
++	uint64_t flagged_at;
++
++	gboolean have_sequence;
++	uint16_t sequence;
++	gboolean stop_requested;
++};
++
++SR_PRIV gboolean logicport_rate_supported(uint64_t samplerate);
++SR_PRIV int logicport_convert_trigger(const struct sr_dev_inst *sdi);
++SR_PRIV int logicport_load_image(const struct sr_dev_inst *sdi);
++SR_PRIV int logicport_start(const struct sr_dev_inst *sdi);
++SR_PRIV int logicport_receive_data(int fd, int revents, void *cb_data);
++
++#endif
+-- 
+2.48.1
+

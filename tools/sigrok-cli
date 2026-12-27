@@ -1,0 +1,7 @@
+#!/bin/sh
+# Run sigrok-cli with the libsigrok that has the LogicPort driver.
+# LIBSIGROK is its install prefix.
+here=$(cd "$(dirname "$0")/.." && pwd)
+export DYLD_LIBRARY_PATH="${LIBSIGROK:-$here/../libsigrok/inst}/lib"
+export SIGROK_FIRMWARE_DIR="$here/firmware/sigrok"
+exec "$(brew --prefix)/bin/sigrok-cli" "$@"

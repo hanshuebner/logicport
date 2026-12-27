@@ -2,9 +2,31 @@
 
 Work towards a sigrok driver for the Intronix LogicPort LA1034 logic analyzer.
 
-State: `tools/logicport.py` captures without the vendor software at 500 MHz
-and at the decades from 200 MHz to 1 kHz, with edge and pattern triggers, and
-writes sigrok session files. See [docs/protocol.md](docs/protocol.md).
+State: the libsigrok driver `intronix-logicport` captures at 500 MHz and at the
+decades from 200 MHz to 1 kHz, with edge, pattern and immediate triggers. The
+protocol is in [docs/protocol.md](docs/protocol.md).
+
+## sigrok driver
+
+`sigrok/intronix-logicport.patch` applies to libsigrok 0bc24877. It is
+developed in a clone next to this repository, `../libsigrok`:
+
+    git am ../logicport/sigrok/intronix-logicport.patch
+    ./autogen.sh && mkdir build && cd build
+    ../configure --disable-bindings --prefix=$PWD/../inst && make install
+
+The driver looks for two FPGA images, here in `firmware/sigrok`:
+
+    cp firmware/image7.bin firmware/sigrok/intronix-logicport-200mhz.fw
+    cp firmware/image6.bin firmware/sigrok/intronix-logicport-500mhz.fw
+
+`tools/sigrok-cli` runs Homebrew's sigrok-cli with that library and firmware:
+
+    tools/sigrok-cli -d intronix-logicport --show
+    tools/sigrok-cli -d intronix-logicport -c samplerate=100m -t CLK1=r --samples 5000 -o test.sr
+
+A session holds as many samples as the memory gives; compression decides how
+many. With fewer channels enabled (`-C D0,D1`) captures get longer.
 
 ## Tools
 

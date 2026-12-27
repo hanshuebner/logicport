@@ -64,14 +64,16 @@ CLK2 (bit 33).
 | 0010 | write 0002 | `01` applies register 0003, and re-arms after a readout. **vendor** |
 | 0010 | write 0003 | `01` run, `00` stop. **vendor** |
 | 0010 | read 0001 [9] | line status, below. **tested** |
-| 0010 | write 0004 [2], 0006 [2] | slots before and after the trigger: 0408/03f8 compressed, 0212/01f0 at 500 MHz, both for 50%. **vendor**, split of the two is a **guess** |
+| 0010 | write 0004 [2], 0006 [2] | slots before and after the trigger. They add up to 2048 with image 7 and to 1026 with image 6; the vendor software writes 0408/03f8 and 0212/01f0 for 50%. **tested** |
 | 0010 | write 0008 [2] | logic threshold, below. **vendor** |
-| 0010 | read 000f | ident, `17`. **tested** |
+| 0010 | read 000f | the loaded image: `17` for image 7, `16` for image 6. **tested** |
 | 0020 | write 0000 [5] | trigger A pattern mask. **vendor** |
 | 0020 | write 0005 [5] | trigger A pattern value. **vendor** |
 | 0020 | write 0029 [5] | trigger A rising edges. **vendor** |
 | 0020 | write 002e [5] | trigger A falling edges. **vendor** |
 | 0020 | write 0014 | `01` when a pattern is set. **vendor** |
+| 0020 | write 0016 | `01`: trigger when the pattern becomes true; `03`: trigger on an edge while the pattern is true. **tested** |
+| 0020 | write 0017 | `01`; with `00` the trigger is immediate. **tested** |
 | 0040 | same layout | trigger B. **guess** |
 | 0100 | read 0000 [2] | slots after the trigger. **vendor** |
 | 0100 | write 0003 [5] | enabled channels. **vendor** |
@@ -137,9 +139,9 @@ is gone, and the software skips it and reads 2047 slots.
 Checked against the vendor software's own decoding of the same acquisition: all
 2047 slots agree on the enabled data lines and on every count.
 
-At 100 MHz the trigger is 7 samples before the first sample with flag bit 0:
-the vendor software marks it there, and a pattern trigger on a counter value
-finds that value there.
+With image 7 the trigger is 7 samples before the first sample with flag bit 0,
+measured at 200 MHz, 100 MHz, 10 MHz and 1 MHz. With image 6 it is 23 to 25
+samples before. Several edges set in 0029 and 002e trigger on any of them.
 
 **500 MHz (image 6).** 1024 slots of two samples, uncompressed. Planes 1-4 with the low
 half of plane 9 come first, then planes 5-8 with the high half of plane 9. The
@@ -152,7 +154,5 @@ long and the counter advances by one in each.
 
 - Rates between the decades, external clock (state) mode
 - Trigger B, combinations, counters, duration and bus values
-- Trigger position at rates other than 100 MHz
-- Immediate trigger: with no condition set, the analyzer waits
-- Registers 0010:000a, 0010:000c, 0010:000d, 0020:0016, 0020:0017, 4000:0005
+- Registers 0010:000a, 0010:000c, 0010:000d, 4000:0005
 - Images 0-5 and the nine header numbers
