@@ -25,8 +25,9 @@ Cyclone passive serial, bit-banged with FT245BL bit mode 1, output mask 0x07.
 3. Send each bit as two bytes, DCLK low then high.
 4. Pins read `ff` when configured. Return to bit mode 0.
 
-A configured FPGA answers `f8` in step 1 and keeps its configuration. How to
-load another image without a power cycle is open.
+A configured FPGA answers `f8` in step 1 and keeps its configuration. To load
+another image, first write `00` to register 0000 of bank 0010; step 1 then
+reads `e0`.
 
 ### LogicPort.ccf
 
@@ -35,8 +36,8 @@ bit-bang bytes. In each image the first two blocks of 2048 clocks are swapped.
 In the right order every image starts with 16 x `ff`, `6a`, has its length
 minus 16 as a 32-bit value at byte 21, and expands to 924240 bits.
 
-Image 7 (529192 clocks) is the one in the wiki's cold-start log and the one
-**tested**. The purpose of the others is open.
+Image 7 (529192 clocks) serves 200 MHz and below, with compression; image 6
+(515616 clocks) serves 500 MHz. **tested** The purpose of the others is open.
 
 ## Register protocol
 
@@ -76,9 +77,19 @@ CLK2 (bit 33).
 | 0100 | write 0003 [5] | enabled channels. **vendor** |
 | 0200 | read 0000 [2] | write pointer. **vendor** |
 | 0200 | read 1000-9000 + slot | sample memory, below. **vendor** |
-| 2000 | write 0000 | sample rate: `00` 500 MHz, `11` 100 MHz. **vendor** `21` start-up value, `61` 1 kHz, `51` 500 us. **log** |
+| 2000 | write 0000 | sample rate, below. **tested** |
 | 4000 | write 0000 | channel for the frequency counter. **vendor** |
 | 4000 | read 0001 [4] | frequency / 10 Hz of the channel selected before the last write. **vendor** |
+
+Sample rate codes:
+
+| Code | 00 | 01 | 11 | 21 | 31 | 41 | 51 | 61 |
+|---|---|---|---|---|---|---|---|---|
+| Rate | 500 MHz (image 6) | 200 MHz | 100 MHz | 10 MHz | 1 MHz | 100 kHz | 10 kHz | 1 kHz |
+
+Measured against a 10 MHz clock and a counter; 10 kHz and 1 kHz from the
+duration of a capture. Rates in between use register 2000:0001: the wiki has
+`51` with `44` for a 500 us period.
 
 Acquisition status: `52` while waiting, `71` or `73` when data is ready.
 
@@ -117,16 +128,20 @@ An address is plane (bits 12-15) plus slot. Each read returns one byte per slot.
 |---|---|---|---|---|---|
 | | D0-D7 | D8-D15 | D16-D23 | D24-D31 | flags |
 
-**Compressed (seen at 100 MHz).** 2048 slots. Flags: bit 0 after the trigger,
+**Compressed (image 7).** 2048 slots. Flags: bit 0 after the trigger,
 bit 1 CLK1, bit 2 CLK2, bit 3 repeat. In a repeat slot planes 1-4 hold a
-32-bit count n, and the previous sample lasts n + 1 more samples. When the
-flags of the slot at the write pointer have bit 3 set, the oldest slot is that
-repeat and the software reads 2047 slots.
+32-bit count n, and the previous sample lasts n + 1 more samples. The
+oldest slot is the one after the write pointer. If it is a repeat, its sample
+is gone, and the software skips it and reads 2047 slots.
 
 Checked against the vendor software's own decoding of the same acquisition: all
 2047 slots agree on the enabled data lines and on every count.
 
-**500 MHz.** 1024 slots of two samples, uncompressed. Planes 1-4 with the low
+At 100 MHz the trigger is 7 samples before the first sample with flag bit 0:
+the vendor software marks it there, and a pattern trigger on a counter value
+finds that value there.
+
+**500 MHz (image 6).** 1024 slots of two samples, uncompressed. Planes 1-4 with the low
 half of plane 9 come first, then planes 5-8 with the high half of plane 9. The
 flag bits are the same, without repeat.
 
@@ -135,9 +150,9 @@ long and the counter advances by one in each.
 
 ## Open
 
-- Other sample rates, external clock (state) mode
+- Rates between the decades, external clock (state) mode
 - Trigger B, combinations, counters, duration and bus values
-- Exact trigger position: the vendor software places it 7 samples before the
-  first slot with flag bit 0 (one acquisition, 100 MHz)
+- Trigger position at rates other than 100 MHz
+- Immediate trigger: with no condition set, the analyzer waits
 - Registers 0010:000a, 0010:000c, 0010:000d, 0020:0016, 0020:0017, 4000:0005
-- Images 0-6 and the nine header numbers
+- Images 0-5 and the nine header numbers

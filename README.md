@@ -2,9 +2,9 @@
 
 Work towards a sigrok driver for the Intronix LogicPort LA1034 logic analyzer.
 
-State: the FPGA configures, live inputs and registers work, and the acquisition
-commands, basic triggers and the sample format are decoded. The next step is a
-stand-alone acquisition. See [docs/protocol.md](docs/protocol.md).
+State: `tools/logicport.py` captures without the vendor software at 500 MHz
+and at the decades from 200 MHz to 1 kHz, with edge and pattern triggers, and
+writes sigrok session files. See [docs/protocol.md](docs/protocol.md).
 
 ## Tools
 
@@ -12,7 +12,8 @@ Need `uv`, `7z` and libusb.
 
     tools/extract_firmware.py logicport_2371.exe    # writes firmware/image*.bin
     tools/logicport.py probe                        # descriptors, EEPROM, pins
-    tools/logicport.py load firmware/image7.bin     # after each power-up
+    tools/logicport.py capture --rate 100M --rise CLK1 -o test.sr
+    tools/logicport.py load firmware/image7.bin     # load an image by hand
     tools/logicport.py scan                         # initialise, dump registers
     tools/logicport.py threshold                    # sweep the logic threshold
 

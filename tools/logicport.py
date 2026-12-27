@@ -3,7 +3,7 @@
 # dependencies = ["pyusb"]
 # ///
 """Talk to an Intronix LogicPort LA1034 (FT245BL + Cyclone EP1C4)."""
-import argparse, pathlib, sys, time
+import argparse, pathlib, sys, time, zipfile
 import usb.backend.libusb1, usb.core, usb.util
 
 VID, PID = 0x0403, 0xDC48
@@ -60,17 +60,20 @@ class LogicPort:
     def configure(self, image):
         """Load a packed image; returns the pin states seen after each stage."""
         seen = {}
+        try:  # a running FPGA accepts a new configuration after this write
+            self.start(1)
+            self.write(0, 0)
+        except IOError:
+            pass
         self.ctl(RESET, 0)
         self.purge()
         self.ctl(SET_LATENCY, 2)
-        self.ctl(SET_BAUD, 48)  # 62500 baud, 1 MB/s in bit-bang mode
+        self.ctl(SET_BAUD, 0x4006)  # 460800 baud, as the vendor software
         self.ctl(SET_BITMODE, 0x0100 | D0 | DCLK | NCONFIG)
         try:
             self.out(b"\0")
             time.sleep(0.02)
             seen["reset"] = self.pins()
-            if seen["reset"] & 0xF8 == 0xF8:  # a running FPGA keeps its configuration
-                return seen
             if seen["reset"] & (NSTATUS | CONF_DONE):
                 raise IOError(f"FPGA does not enter reset, pins {seen['reset']:02x}")
             self.out(bytes([NCONFIG]))
@@ -78,8 +81,9 @@ class LogicPort:
             seen["ready"] = self.pins()
             if seen["ready"] & (NSTATUS | CONF_DONE) != NSTATUS:
                 raise IOError(f"FPGA is not ready for data, pins {seen['ready']:02x}")
-            clocks = bytes(b for x in image for i in range(8)
-                           for b in (NCONFIG | x >> i & 1, NCONFIG | DCLK | x >> i & 1))
+            table = [bytes(b for i in range(8) for b in (NCONFIG | x >> i & 1, NCONFIG | DCLK | x >> i & 1))
+                     for x in range(256)]
+            clocks = b"".join(table[x] for x in image)
             for i in range(0, len(clocks), 10000):
                 self.out(clocks[i:i + 10000])
                 if not self.pins() & NSTATUS:
@@ -94,12 +98,12 @@ class LogicPort:
 
 
     # register layer
-    def start(self):
+    def start(self, attempts=5):
         """Flush the command parser of a configured FPGA and enable it."""
         self.ctl(SET_BITMODE, 0)
         self.ctl(SET_LATENCY, 2)
         self.purge()
-        for attempt in range(5):
+        for attempt in range(attempts):
             for _ in range(2):
                 self.out(bytes(10000))
             self.out(b"\1")
@@ -178,6 +182,153 @@ class LogicPort:
         return ident
 
 
+    def acquire(self, rate, enabled, rise, fall, mask, value, threshold, timeout):
+        """Run one acquisition; returns [(sample, length, after_trigger)] in time order.
+
+        Channel arguments are 34-bit masks, CLK1 is bit 32 and CLK2 bit 33.
+        """
+        image, code, before, after = RATES[rate]
+        b5 = lambda v: v.to_bytes(5, "little")
+        b2 = lambda v: v.to_bytes(2, "little")
+        self.select(0x2000)
+        self.write(0, code)
+        self.write(1, 0)
+        self.select(0x0100)
+        self.write(0, 0x14)
+        self.write(2, 0)
+        self.write(3, *b5(enabled))
+        self.write(8, 0, 0, 0, 0, 0)
+        self.write(2, 1)
+        self.write(1, 0)
+        self.select(0x0010)
+        self.write(3, 0)
+        self.write(2, 1)
+        self.select(0x0020)
+        self.write(0x00, *b5(mask))
+        self.write(0x05, *b5(value))
+        self.write(0x29, *b5(rise))
+        self.write(0x2E, *b5(fall))
+        self.write(0x14, int(mask != 0))
+        self.select(0x0010)
+        self.write(0x0D, 1)
+        self.write(0x08, *b2(threshold))
+        self.write(0x04, *b2(before))
+        self.write(0x06, *b2(after))
+        self.write(3, 1)
+        self.write(2, 1)
+        try:
+            end = time.monotonic() + timeout
+            while not (status := self.read(0, 1)[0]) & 1:
+                if time.monotonic() > end:
+                    raise TimeoutError(f"no trigger within {timeout} s, status {status:02x}")
+                time.sleep(0.005)
+            self.select(0x0200)
+            oldest = int.from_bytes(self.read(0, 2), "little") + 1
+            samples = self.readout_fast(oldest & 0x3FF) if image == 6 else self.readout_packed(oldest & 0x7FF)
+        finally:
+            self.select(0x0010)
+            self.write(3, 0)
+            self.write(2, 1)
+        return samples
+
+    def readout_packed(self, oldest):
+        """Compressed memory: 2048 slots, each a sample or a repeat count."""
+        n = 2048
+        if self.read(0x9000 | oldest, 1)[0] & 8:  # a repeat of a sample that is gone
+            oldest, n = (oldest + 1) & 0x7FF, n - 1
+        planes = [self.read(p << 12 | oldest, n) for p in (1, 2, 3, 4)]
+        flags = self.read(0x9000 | oldest, n)
+        out = []
+        for *data, f in zip(*planes, flags):
+            word = int.from_bytes(bytes(data), "little")
+            if f & 8:
+                sample, length, post = out[-1]
+                out[-1] = (sample, length + word + 1, post)
+            else:
+                out.append((word | (f >> 1 & 3) << 32, 1, f & 1))
+        return out
+
+    def readout_fast(self, oldest):
+        """500 MHz memory: 1024 slots of two samples."""
+        planes = {p: self.read(p << 12 | oldest, 1024) for p in range(1, 10)}
+        out = []
+        for i in range(1024):
+            for first, shift in ((1, 0), (5, 4)):
+                word = int.from_bytes(bytes(planes[first + k][i] for k in range(4)), "little")
+                f = planes[9][i] >> shift
+                out.append((word | (f >> 1 & 3) << 32, 1, f & 1))
+        return out
+
+
+# sample rate: firmware image, register code, slots before and after the trigger
+RATES = {500_000_000: (6, 0x00, 0x212, 0x1F0)}
+RATES |= {hz: (7, code, 0x408, 0x3F8) for hz, code in (
+    (200_000_000, 0x01), (100_000_000, 0x11), (10_000_000, 0x21), (1_000_000, 0x31),
+    (100_000, 0x41), (10_000, 0x51), (1_000, 0x61))}
+CHANNELS = [f"D{i}" for i in range(32)] + ["CLK1", "CLK2"]
+
+
+def rate_arg(text):
+    hz = round(float(text[:-1]) * {"k": 1e3, "M": 1e6}[text[-1]]) if text[-1:] in "kM" else int(text)
+    if hz not in RATES:
+        raise argparse.ArgumentTypeError("rates are " + ", ".join(rate_name(r) for r in RATES))
+    return hz
+
+
+def rate_name(hz):
+    return f"{hz // 1_000_000}M" if hz >= 1_000_000 else f"{hz // 1000}k"
+
+
+def channel_mask(text):
+    return sum(1 << CHANNELS.index(c.strip().upper()) for c in text.split(",")) if text else 0
+
+
+def write_sr(path, runs, rate):
+    """Write a sigrok session file (format version 2) with 5 bytes per sample."""
+    meta = [f"[global]\nsigrok version=0.5.2\n\n[device 1]\ncapturefile=logic-1\ntotal probes={len(CHANNELS)}",
+            "samplerate=" + rate_name(rate)[:-1] + (" MHz" if rate >= 1_000_000 else " kHz"), "total analog=0"]
+    meta += [f"probe{i}={c}" for i, c in enumerate(CHANNELS, 1)] + ["unitsize=5", ""]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("version", "2")
+        z.writestr("metadata", "\n".join(meta))
+        with z.open("logic-1-1", "w", force_zip64=True) as f:
+            for word, n, _ in runs:
+                unit = word.to_bytes(5, "little")
+                while n:
+                    k = min(n, 1 << 20)
+                    f.write(unit * k)
+                    n -= k
+
+
+def cmd_capture(lp, a):
+    """Capture once without the vendor software."""
+    if not (a.rise or a.fall or a.pattern):
+        sys.exit("set a trigger with --rise, --fall or --pattern")
+    rate = a.rate
+    if not a.keep:
+        t = time.monotonic()
+        if not lp.configure((a.firmware / f"image{RATES[rate][0]}.bin").read_bytes())["done"] & CONF_DONE:
+            sys.exit("the FPGA did not accept the firmware")
+        print(f"image {RATES[rate][0]} loaded in {time.monotonic() - t:.1f} s")
+    lp.init()
+    pattern = [p.split("=") for p in a.pattern.split(",")] if a.pattern else []
+    mask = channel_mask(",".join(c for c, _ in pattern))
+    value = channel_mask(",".join(c for c, v in pattern if v == "1"))
+    t = time.monotonic()
+    try:
+        runs = lp.acquire(rate, channel_mask(a.channels) or (1 << 34) - 1, channel_mask(a.rise), channel_mask(a.fall), mask, value,
+                          round(580 + 70 * (a.threshold - 1.4)), a.timeout)
+    except TimeoutError as e:
+        sys.exit(str(e))
+    total = sum(n for _, n, _ in runs)
+    before = sum(n for _, n, post in runs if not post)
+    print(f"{total} samples in {len(runs)} runs, {total / rate * 1e6:.3f} us at {rate_name(rate)}Hz, "
+          f"{before} before the trigger, {time.monotonic() - t:.2f} s")
+    if a.output:
+        write_sr(a.output, runs, rate)
+        print(a.output)
+
+
 def cmd_scan(lp, a):
     """Read the low registers of every bank the vendor software uses."""
     print(f"ident {lp.init():02x}, answered after {lp.attempts} attempt(s)")
@@ -201,10 +352,7 @@ def cmd_load(lp, a):
     t = time.monotonic()
     seen = lp.configure(a.image.read_bytes())
     print({k: f"{v:02x}" for k, v in seen.items()}, f"{time.monotonic() - t:.1f} s")
-    if "done" not in seen:
-        print("already configured; replug the LogicPort to load another image")
-    else:
-        print("configured" if seen["done"] & CONF_DONE else "CONF_DONE is low")
+    print("configured" if seen["done"] & CONF_DONE else "CONF_DONE is low")
 
 
 def cmd_probe(lp, a):
@@ -227,6 +375,19 @@ def main():
         p.add_argument("--" + n, type=int, default=d)
     p.add_argument("--settle", type=float, default=0.3)
     p.set_defaults(f=cmd_threshold)
+    p = sub.add_parser("capture", help="capture once and write a sigrok session file")
+    p.add_argument("--rate", type=rate_arg, default="100M", help=", ".join(rate_name(r) for r in RATES))
+    p.add_argument("--channels", default="", help="record only these, e.g. D0,D1,CLK1; fewer make longer captures")
+    p.add_argument("--rise", default="", help="trigger on rising edges, e.g. CLK1,D0")
+    p.add_argument("--fall", default="", help="trigger on falling edges")
+    p.add_argument("--pattern", default="", help="trigger pattern, e.g. D0=1,D5=0")
+    p.add_argument("--threshold", type=float, default=1.4, help="volts, approximate")
+    p.add_argument("--timeout", type=float, default=5)
+    p.add_argument("--firmware", type=pathlib.Path,
+                   default=pathlib.Path(__file__).parent.parent / "firmware", help="directory with image*.bin")
+    p.add_argument("--keep", action="store_true", help="use the image that is already loaded")
+    p.add_argument("-o", "--output", type=pathlib.Path, help="session file, NAME.sr")
+    p.set_defaults(f=cmd_capture)
     a = ap.parse_args()
     a.f(LogicPort(), a)
 
