@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.13...3.27)
+include(pico_sdk_import.cmake)
+project(counter C CXX ASM)
+set(CMAKE_C_STANDARD 11)
+pico_sdk_init()
+
+set(COUNTER_DIV 6 CACHE STRING "PIO clock divider; counter clock is 60 MHz / COUNTER_DIV")
+
+add_executable(counter counter.c)
+pico_generate_pio_header(counter ${CMAKE_CURRENT_LIST_DIR}/counter.pio)
+target_compile_definitions(counter PRIVATE COUNTER_DIV=${COUNTER_DIV})
+target_link_libraries(counter pico_stdlib hardware_pio hardware_dma)
+pico_enable_stdio_usb(counter 1)
+pico_enable_stdio_uart(counter 0)
+pico_add_extra_outputs(counter)

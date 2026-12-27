@@ -1,0 +1,16 @@
+; Free-running up-counter on the OUT pins, clock on the side-set pin.
+; Data changes with the falling clock edge and is stable around the rising
+; edge. X counts down from 0xffffffff, so its complement counts up from 0.
+.program counter
+.side_set 1
+.wrap_target
+top:
+    mov pins, !x    side 0
+    jmp x-- top     side 1
+.wrap
+
+; Samples all counter pins and the clock on every system clock cycle.
+.program sampler
+.wrap_target
+    in pins, 11
+.wrap
