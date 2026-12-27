@@ -1,0 +1,6 @@
+#!/bin/sh
+# Run PulseView with the LogicPort driver and firmware.
+# PULSEVIEW is its build directory.
+here=$(cd "$(dirname "$0")/.." && pwd)
+export SIGROK_FIRMWARE_DIR="$here/firmware/sigrok"
+exec "${PULSEVIEW:-$here/../pulseview/build}/pulseview" "$@"
