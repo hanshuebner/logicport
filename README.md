@@ -2,9 +2,9 @@
 
 Work towards a sigrok driver for the Intronix LogicPort LA1034 logic analyzer.
 
-State: the FPGA configures, registers can be read and written, and the live
-state of all inputs and the logic threshold work. Acquisition is open. See
-[docs/protocol.md](docs/protocol.md).
+State: the FPGA configures, live inputs and registers work, and the acquisition
+commands, basic triggers and the sample format are decoded. The next step is a
+stand-alone acquisition. See [docs/protocol.md](docs/protocol.md).
 
 ## Tools
 
@@ -29,3 +29,25 @@ Center installed:
     tools/beagle_decode.py captures/scan.csv firmware
 
 `tools/wiki_decode.py` decodes the logs in the wikitext of the sigrok page.
+
+## Test signal
+
+`tools/pico_counter` turns a Raspberry Pi Pico into a signal source: a 10-bit
+binary counter on GP0-GP9 (GP0 is the lowest bit) and its clock on GP10, at
+10 MHz. Data changes with the falling clock edge. `-DCOUNTER_DIV=n` sets the
+clock to 60 MHz / n, with 6 as the default. The firmware reads its pins back and prints the result on the
+USB serial port once a second.
+
+    export PICO_SDK_PATH=...
+    cmake -G Ninja -S tools/pico_counter -B build && ninja -C build
+    picotool load -f -v -x build/counter.uf2
+
+## Vendor software on a Mac
+
+LogicPort runs in a 32-bit CrossOver bottle. `tools/ftd2xx` replaces FTDI's
+library and forwards every call to `ftd2xx_bridge.py`, which drives the device
+and logs the calls:
+
+    tools/ftd2xx/build.sh ".../drive_c/Program Files/LogicPort"   # needs mingw-w64
+    tools/ftd2xx_bridge.py captures/session.log                   # start before LogicPort
+    tools/bridge_decode.py captures/session.log

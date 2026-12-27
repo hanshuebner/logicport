@@ -2,8 +2,9 @@
 
 Sources: the logs on the [sigrok wiki](https://sigrok.org/wiki/Intronix_Logicport_LA1034)
 and tests on a LogicPort with bcdDevice 0400. Each statement is marked
-**tested** (seen on the hardware here), **log** (read from the wiki logs) or
-**guess**.
+**tested** (seen on the hardware here), **vendor** (seen in the calls of the
+vendor software, version 2.17 build 2371, and matched to its display),
+**log** (read from the wiki logs) or **guess**.
 
 ## Hardware
 
@@ -51,21 +52,35 @@ Runs in FIFO mode. To start, send 20000 zero bytes, then `01`. **tested**
 `seq` is big endian and counts all replies. Each 64-byte USB packet from the
 device starts with two FTDI status bytes.
 
-## Banks
+## Registers
+
+34-bit channel masks are five bytes, little endian: D0-D31, CLK1 (bit 32),
+CLK2 (bit 33).
 
 | Bank | Register | Meaning |
 |---|---|---|
+| 0010 | read 0000 | acquisition status, below. **vendor** |
+| 0010 | write 0002 | `01` applies register 0003, and re-arms after a readout. **vendor** |
+| 0010 | write 0003 | `01` run, `00` stop. **vendor** |
 | 0010 | read 0001 [9] | line status, below. **tested** |
+| 0010 | write 0004 [2], 0006 [2] | slots before and after the trigger: 0408/03f8 compressed, 0212/01f0 at 500 MHz, both for 50%. **vendor**, split of the two is a **guess** |
+| 0010 | write 0008 [2] | logic threshold, below. **vendor** |
 | 0010 | read 000f | ident, `17`. **tested** |
-| 0010 | write 0008 [2] | logic threshold, below. **tested** |
-| 0010 | write 0004 [2], 0006 [2] | pre-trigger buffer size. **log** |
-| 0020, 0040 | writes | trigger conditions A and B. **guess** |
-| 0100 | read 0000 [2] | sample count. **guess** |
-| 0200 | read 0000 [2], 000a [2] | sample memory pointers. **guess** |
-| 0200 | read 1000, 2000, 3000, 4000, 9000 + offset | sample memory planes. **log** |
-| 2000 | write 0000 | sample rate: `21` at start-up, `61` 1 kHz, `51` 500 us. **log** |
-| 4000 | read 0000 | acquisition status. **log** |
-| 4000 | write 0000, read 0001 [4] | channel to measure, its frequency count. **log** |
+| 0020 | write 0000 [5] | trigger A pattern mask. **vendor** |
+| 0020 | write 0005 [5] | trigger A pattern value. **vendor** |
+| 0020 | write 0029 [5] | trigger A rising edges. **vendor** |
+| 0020 | write 002e [5] | trigger A falling edges. **vendor** |
+| 0020 | write 0014 | `01` when a pattern is set. **vendor** |
+| 0040 | same layout | trigger B. **guess** |
+| 0100 | read 0000 [2] | slots after the trigger. **vendor** |
+| 0100 | write 0003 [5] | enabled channels. **vendor** |
+| 0200 | read 0000 [2] | write pointer. **vendor** |
+| 0200 | read 1000-9000 + slot | sample memory, below. **vendor** |
+| 2000 | write 0000 | sample rate: `00` 500 MHz, `11` 100 MHz. **vendor** `21` start-up value, `61` 1 kHz, `51` 500 us. **log** |
+| 4000 | write 0000 | channel for the frequency counter. **vendor** |
+| 4000 | read 0001 [4] | frequency / 10 Hz of the channel selected before the last write. **vendor** |
+
+Acquisition status: `52` while waiting, `71` or `73` when data is ready.
 
 ### Line status
 
@@ -76,23 +91,53 @@ Bytes 5-8: D0-D31 was low. Byte 9, clocks:
 |---|---|---|---|---|---|---|
 | | CLK1 low | CLK2 low | CLK1 high | CLK2 high | CLK1 high | CLK2 high |
 
-The assignment of bits to channel numbers and of the clock bits to CLK1 and
-CLK2 follows the wiki and still needs a check with a signal on single probes.
+The clock bits follow the wiki.
 
 ### Threshold
 
-A larger value is a higher threshold. With the inputs idle all lines flip
-between 0x22c and 0x244, so 0 V is near 0x240 (576). Start-up value: 0x2ae
-(686). Volts per step are open.
+A larger value is a higher threshold: 580 (0x244) is 1.40 V, 587 (0x24b) is
+1.50 V. That is about 70 per volt, with a zero point near 482; two values this
+close leave both figures rough.
+
+### Acquisition
+
+1. Write rate, channels, trigger, threshold and buffer split.
+2. Bank 0010: write 0003 = `01`, 0002 = `01`.
+3. Poll 0010:0000 until bit 0 is set.
+4. Read the write pointer, then the planes starting one slot after it. The
+   memory wraps around, so one read returns all slots in time order.
+5. Bank 0010: write 0002 = `01` to acquire again, or 0003 = `00` and 0002 =
+   `01` to stop.
 
 ### Sample memory
 
-Planes hold 9 bits per slot, read as the low byte and then bit 8. Four planes
-give 36 bits per slot, 34 of them channels. **guess**
+An address is plane (bits 12-15) plus slot. Each read returns one byte per slot.
+
+| Plane | 1 | 2 | 3 | 4 | 9 |
+|---|---|---|---|---|---|
+| | D0-D7 | D8-D15 | D16-D23 | D24-D31 | flags |
+
+**Compressed (seen at 100 MHz).** 2048 slots. Flags: bit 0 after the trigger,
+bit 1 CLK1, bit 2 CLK2, bit 3 repeat. In a repeat slot planes 1-4 hold a
+32-bit count n, and the previous sample lasts n + 1 more samples. When the
+flags of the slot at the write pointer have bit 3 set, the oldest slot is that
+repeat and the software reads 2047 slots.
+
+Checked against the vendor software's own decoding of the same acquisition: all
+2047 slots agree on the enabled data lines and on every count.
+
+**500 MHz.** 1024 slots of two samples, uncompressed. Planes 1-4 with the low
+half of plane 9 come first, then planes 5-8 with the high half of plane 9. The
+flag bits are the same, without repeat.
+
+Checked with a counter clocked at 10 MHz: all 40 clock periods are 50 samples
+long and the counter advances by one in each.
 
 ## Open
 
-- Starting an acquisition, and triggers
-- Slot format and compression
-- Sample rate codes
+- Other sample rates, external clock (state) mode
+- Trigger B, combinations, counters, duration and bus values
+- Exact trigger position: the vendor software places it 7 samples before the
+  first slot with flag bit 0 (one acquisition, 100 MHz)
+- Registers 0010:000a, 0010:000c, 0010:000d, 0020:0016, 0020:0017, 4000:0005
 - Images 0-6 and the nine header numbers
