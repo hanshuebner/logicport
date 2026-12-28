@@ -1,8 +1,8 @@
 // Compare our interpreters with what the vendor software exports for its example projects.
 // usage: node vendor.mjs DIR [NAME...]   DIR has ex_N.lpf and ex_N.csv
 import fs from "node:fs";
-import { parseLPF } from "../static/lpf.js";
-import { DECODERS } from "../static/decoders.js";
+import { parseLPF } from "../web/static/lpf.js";
+import { DECODERS } from "../web/static/decoders.js";
 
 const [dir, ...only] = process.argv.slice(2);
 let bad = 0;

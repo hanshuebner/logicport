@@ -1,6 +1,6 @@
 // Simulated signals in place of the LogicPort, to try the program without a device.
 
-import { SettingsError } from "./analyzer.js";
+import { RATES, SettingsError } from "./analyzer.js";
 import { defaults } from "./decoders.js";
 import { newProject } from "./project.js";
 
@@ -111,7 +111,7 @@ export class DemoAnalyzer {
 
   async start(s, immediate = false) {
     const state = s.mode === "state", rate = state ? CLOCK : +s.rate;
-    if (!(rate >= 1e3 && rate <= 500e6)) throw new SettingsError(`no sample rate of ${rate} Hz`);
+    if (!RATES.has(rate)) throw new SettingsError(`no sample rate of ${rate} Hz`);
     if (!s.enabled) throw new SettingsError("no channel is enabled");
     const { combine } = s.trigger;
     this.settings = { ...s, state, dt: 1 / rate, immediate: immediate || combine === "immediate", level: s.trigger[combine === "B" || combine === "A then B" ? "B" : "A"] };

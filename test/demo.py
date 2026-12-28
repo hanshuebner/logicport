@@ -6,7 +6,7 @@
 import functools, http.server, os, pathlib, sys, threading
 from playwright.sync_api import sync_playwright
 
-STATIC = pathlib.Path(__file__).resolve().parents[1] / "static"
+STATIC = pathlib.Path(__file__).resolve().parents[1] / "web/static"
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 SHOTS, failed = os.environ.get("SHOTS"), 0
 

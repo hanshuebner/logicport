@@ -6,7 +6,7 @@
 import glob, json, os, pathlib, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from playwright.sync_api import sync_playwright
 
-ROOT = pathlib.Path(__file__).resolve().parents[2]
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 PORT, URL = 1099, "http://localhost:1099/"
 SETUP = """async () => { const { defaults: d } = await import('./decoders.js'); app.edit(p => {
   const D = (n, k, s) => ({ name: n, decoder: k, settings: { ...d(k), ...s } });
@@ -213,7 +213,7 @@ def run(pg, save_dir):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         save_dir = pathlib.Path(tmp).resolve() / "saved"
-        server = subprocess.Popen([ROOT / "web/server.py", "--demo", "--no-browser", "--port", str(PORT), "--save-dir", save_dir], stderr=subprocess.PIPE, text=True)
+        server = subprocess.Popen(["node", ROOT / "cli/logicport.js", "serve", "--demo", "--no-browser", "--port", str(PORT), "--save-dir", save_dir], stderr=subprocess.PIPE, text=True)
         try:
             for _ in range(60):
                 try: urllib.request.urlopen(URL).read(); break

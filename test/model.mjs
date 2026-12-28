@@ -1,8 +1,8 @@
 // Tests of the capture model, measurements, trigger settings and stored projects.
 import assert from "node:assert/strict";
-import { Capture, parseValue, parseTime, si, formatValue } from "../static/capture.js";
-import { measure } from "../static/measure.js";
-import * as P from "../static/project.js";
+import { Capture, parseValue, parseTime, si, formatValue } from "../web/static/capture.js";
+import { measure } from "../web/static/measure.js";
+import * as P from "../web/static/project.js";
 
 // D0: high at 10-14, 20-29, 40-44
 const cap = new Capture({ lo: [0, 1, 0, 1, 2, 1, 0], hi: [0, 0, 1, 0, 0, 0, 0], lengths: [10, 5, 5, 10, 10, 5, 55], period: 1e-6, trigger: 20 });

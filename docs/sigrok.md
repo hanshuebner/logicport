@@ -11,7 +11,7 @@ developed in a clone next to this repository, `../libsigrok`:
     ../configure --disable-bindings --prefix=$PWD/../inst && make install
 
 The driver looks for three FPGA images, here in `firmware/sigrok`.
-[tools/extract_firmware.py](development.md#tools) gets them from the vendor's installer:
+They come from the vendor's installer, see [Tools](development.md#tools):
 
     cp firmware/image7.bin firmware/sigrok/intronix-logicport-200mhz.fw
     cp firmware/image6.bin firmware/sigrok/intronix-logicport-500mhz.fw

@@ -18,7 +18,7 @@ export class LogicPort {
     if (!this.dev.configuration) await this.dev.selectConfiguration(1);
     try { await this.dev.claimInterface(0); } catch (e) {
       await this.dev.close().catch(() => {});
-      throw new Error("the LogicPort is in use by another program or window");
+      throw Object.assign(new Error("the LogicPort is in use by another program or window"), { code: "busy" });
     }
   }
 

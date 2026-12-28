@@ -9,7 +9,7 @@ usage: usb.py SERIAL INSTALLER    or image5.bin image6.bin image7.bin for the in
 import functools, http.server, json, os, pathlib, sys, tempfile, threading, time
 from playwright.sync_api import sync_playwright
 
-STATIC = pathlib.Path(__file__).resolve().parents[1] / "static"
+STATIC = pathlib.Path(__file__).resolve().parents[1] / "web/static"
 CHROME = os.environ.get("CHROME", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
 M, failed = 1023, 0
 
@@ -59,7 +59,7 @@ def run(pg):
     check("value in a range", r["at"] & M == 600)
     r = js("acquire({}, { enabled: 2 ** 25 }, { prefill: .2, postfill: .3 }, 'immediate')")
     check("quiet input within the time limits", .15e8 < r["trigger"] < .35e8 and .25e8 < r["total"] - r["trigger"] < .45e8, r)
-    r = js("acquire(entered(700), { mode: 'state', clock: 'CLK1', clockEdge: 'rising', clockRate: 1e7, enabled: 1023 })")
+    r = js("acquire(entered(700), { mode: 'state', clock: 'CLK1', clockEdge: 'rising', clockRate: 1e7, threshold: 1.6, enabled: 1023 })")
     steps = js("(() => { const c = got.at(-1), v = []; for (let i = 0; i < c.runs; i++) for (let k = c.starts[i]; k < c.starts[i + 1]; k++) v.push(c.lo[i] & 1023); return v.every((x, i) => !i || ((x - v[i - 1]) & 1023) === 1); })()")
     check("external clock", steps and r["at"] & M == 700, r["total"])
     js("acquire(entered(1))")

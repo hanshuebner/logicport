@@ -1,0 +1,12 @@
+{
+  "name": "logicport",
+  "version": "1.0.0",
+  "description": "Capture, decode and check signals with an Intronix LogicPort LA1034 logic analyzer",
+  "type": "module",
+  "bin": { "logicport": "cli/logicport.js" },
+  "files": ["cli", "web/static"],
+  "engines": { "node": ">=22" },
+  "license": "MIT",
+  "repository": { "type": "git", "url": "git+https://code.netzhansa.com/hanshuebner/logicport.git" },
+  "dependencies": { "usb": "3.3.1" }
+}

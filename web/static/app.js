@@ -115,16 +115,19 @@ const app = window.app = {
   monitor() {
     const channels = [...new Set(this.project.measurements.filter(m => MEASUREMENTS[m.type].hardware).map(m => m.wire))];
     const m = { t: "monitor", threshold: this.project.sample.threshold, channels }, key = JSON.stringify(m);
-    if (key !== this.monitored && (this.worker || this.ws?.readyState === 1)) { this.send(m); this.monitored = key; }
+    if (key !== this.monitored && (this.worker || this.events?.readyState === 1)) { this.send(m); this.monitored = key; }
   },
 
   send(m) {
     if (this.worker) this.worker.postMessage(m);
-    else if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m));
+    else if (this.events?.readyState === 1) { // one after the other, to keep their order
+      const failed = () => toast("The server did not take a command.", true);
+      this.sending = (this.sending || Promise.resolve()).then(() => fetch("command", { method: "POST", body: JSON.stringify(m) })).then(r => { if (!r.ok) failed(); }, failed);
+    }
     else toast("There is no connection to the LogicPort.", true);
   },
 
-  // The LogicPort is reached through web/server.py if that serves the page, or by the browser itself.
+  // The LogicPort is reached through `logicport serve` if that serves the page, or by the browser itself.
   // The address ?demo starts with simulated signals.
   async connect() {
     this.server = await fetch("server.json").then(r => r.ok, () => false);
@@ -135,13 +138,13 @@ const app = window.app = {
   openLink(link) { this.link = link; if (link === "server") this.connectServer(); else this.connectWorker(); },
 
   connectServer() {
-    const ws = this.ws = new WebSocket(`ws://${location.host}/ws`);
-    ws.onopen = () => { this.monitored = ""; this.monitor(); };
-    ws.onmessage = e => this.receive(JSON.parse(e.data));
-    ws.onclose = () => {
-      if (this.ws !== ws) return;
+    const es = this.events = new EventSource("events");
+    es.onopen = () => { this.monitored = ""; this.monitor(); };
+    es.onmessage = e => this.receive(JSON.parse(e.data));
+    es.onerror = () => {
+      if (this.events !== es) return;
       this.offline("server not running");
-      setTimeout(() => { if (this.ws === ws) this.connectServer(); }, 1500);
+      if (es.readyState === EventSource.CLOSED) setTimeout(() => { if (this.events === es) this.connectServer(); }, 1500);
     };
   },
 
@@ -164,11 +167,11 @@ const app = window.app = {
   async setLink(link) {
     localStorage.link = link;
     if (DEMO) history.replaceState(null, "", location.pathname);
-    const w = this.worker, ws = this.ws;
-    this.worker = this.ws = null;
+    const w = this.worker, es = this.events;
+    this.worker = this.events = null;
     this.offline("");
     if (w) await new Promise(done => { w.done = done; w.postMessage({ t: "close" }); setTimeout(done, 3000); });
-    ws?.close();
+    es?.close();
     this.openLink(link);
   },
 

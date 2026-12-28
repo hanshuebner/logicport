@@ -4,3 +4,4 @@ __pycache__/
 .venv/
 vendor/
 build/
+node_modules/

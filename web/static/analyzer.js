@@ -1,10 +1,10 @@
-// The LogicPort with all of its acquisition settings. web/analyzer.py is its counterpart in the server.
+// The LogicPort with all of its acquisition settings.
 
 import { LogicPort, bytes, number, sleep } from "./logicport.js";
 
 const ALL = 2 ** 34 - 1, MAX_COUNT = 1 << 20;
 const STATE_IMAGES = { "-1": 1, 0: 5, 1: 0 }; // sample point before, at and after the clock edge
-const RATES = new Map([[500e6, [0, 0]]]);
+export const RATES = new Map([[500e6, [0, 0]]]);
 for (const [code, top] of [[0x01, 200e6], [0x11, 100e6], [0x21, 10e6], [0x31, 1e6], [0x41, 1e5], [0x51, 1e4], [0x61, 1e3]]) {
   RATES.set(top, [code, 0]);
   if (code !== 0x01 && code !== 0x61) { RATES.set(top / 2, [code, 0x11]); RATES.set(top / 5, [code, 0x44]); }

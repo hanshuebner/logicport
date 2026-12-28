@@ -5,37 +5,42 @@
 | Path | Content |
 |---|---|
 | `web/static` | the logic analyzer: a page without a build step or dependencies |
-| `web/server.py`, `web/analyzer.py`, `web/demo.py` | the optional local server |
-| `web/test` | tests |
+| `cli` | the `logicport` command and its local server |
+| `test` | tests |
 | `sigrok` | the driver, as a patch for libsigrok |
 | `tools` | firmware extraction, a command line tool for the device, USB capture tools |
 | `docs/protocol.md` | the USB protocol, the registers and the sample format |
 
 In `web/static`, `logicport.js` holds the USB, FPGA and register layers, `analyzer.js`
-the acquisition settings, and `device.js` the worker that owns the device. The worker
-and `server.py` speak the same messages to the page.
+the acquisition settings, and `session.js` the loop that owns the device: in a worker of
+the page (`device.js`), or in the local server (`cli/serve.js`). The command uses the same
+modules in Node, where the package `usb` has the interface of WebUSB.
 
 ## Tests
 
-    node web/test/model.mjs                   # capture model, measurements, trigger settings
-    web/test/demo.py                          # the static page with demo signals, in Chrome
-    web/test/browser.py                       # the interface, through the server with demo signals
-    node web/test/port.mjs INSTALLER firmware # WebUSB code against the Python code
-    node web/test/vendor.mjs DIR              # interpreters against vendor exports
+    npm install
+    node test/model.mjs                       # capture model, measurements, trigger settings
+    node test/cli.mjs                         # the command, with demo signals
+    node test/formats.mjs INSTALLER firmware  # firmware extraction, trigger registers, sigrok files
+    test/demo.py                              # the static page with demo signals, in Chrome
+    test/browser.py                           # the interface, through the server with demo signals
+    node test/vendor.mjs DIR                  # interpreters against vendor exports
 
 With a LogicPort on the test signal below, D0-D9 and CLK1, and D25 quiet:
 
-    web/test/usb.py SERIAL INSTALLER          # over WebUSB in Chrome
-    web/test/hardware.py                      # through the server
+    node test/hardware.mjs                    # the command and the server
+    test/usb.py SERIAL INSTALLER              # over WebUSB in Chrome
 
 `vendor.mjs` takes projects `ex_N.lpf` and the vendor software's exports of them,
 `ex_N.csv`, in the format of the waveform window.
 
 ## Tools
 
-Need `uv`, `7z` and libusb.
+For work on the protocol; they need `uv` and libusb. They and the sigrok driver take the
+firmware from the folder `firmware`:
 
-    tools/extract_firmware.py logicport_2371.exe    # writes firmware/image*.bin
+    LOGICPORT_FIRMWARE=firmware cli/logicport.js firmware logicport_2371.exe
+
     tools/logicport.py probe                        # descriptors, EEPROM, pins
     tools/logicport.py capture --rate 100M --rise CLK1 -o test.sr
     tools/logicport.py load firmware/image7.bin     # load an image by hand

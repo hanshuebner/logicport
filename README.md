@@ -9,6 +9,7 @@ The LogicPort samples 34 channels at up to 500 MHz. Its software from Intronix r
 on Windows. This project makes it usable elsewhere:
 
 - **A web page** talks to the LogicPort over WebUSB, with nothing to install.
+- **A command** captures and checks signals for automated tests.
 - **A driver for libsigrok** makes it available to sigrok-cli and PulseView.
 - **The protocol** is [documented](docs/protocol.md): FPGA configuration, registers,
   triggers and sample format.
@@ -37,8 +38,8 @@ From then on the page connects by itself.
 | System | Needs |
 |---|---|
 | macOS | nothing |
-| Linux | write access to the USB device `0403:dc48`, by a udev rule |
-| Windows | the WinUSB driver for the device, in place of the vendor's |
+| Linux | access to the device by a udev rule: `SUBSYSTEM=="usb", ATTR{idVendor}=="0403", ATTR{idProduct}=="dc48", TAG+="uaccess"` in `/etc/udev/rules.d/70-logicport.rules` |
+| Windows | the WinUSB driver for the device, in place of the vendor's; [Zadig](https://zadig.akeo.ie) installs it |
 
 It has been tested with Chrome on macOS.
 
@@ -61,21 +62,30 @@ is kept in the browser.
 The memory holds up to 2048 changes of the enabled channels, or 2048 samples at 500 MHz.
 Rows that are not displayed are not recorded, so removing rows makes captures longer.
 
-## Local server
+## Command line
 
-A local server connects browsers without WebUSB, such as Firefox and Safari:
+The `logicport` command captures, decodes and checks signals from scripts, test benches
+and coding agents. It needs [Node.js](https://nodejs.org) 22 or later:
 
-    tools/extract_firmware.py INSTALLER    # once; needs 7z
-    web/server.py                          # opens http://localhost:1034
-    web/server.py --demo                   # simulated signals
+    npm install -g git+https://code.netzhansa.com/hanshuebner/logicport.git
+    logicport firmware logicport_2371.exe      # once, with the vendor's installer
 
-It needs [uv](https://docs.astral.sh/uv/) and libusb, and listens on this machine only.
-It holds the LogicPort while a browser window is open and frees it three seconds after
-the last one closes. The menu at the top right switches between the server, WebUSB and
-the demo signals.
+    logicport status -n CS=D13,SCK=D14
+    logicport check -n CS=D13,SCK=D14,MOSI=D15 -t CS=fall --run "./reset-board" \
+        -d flash=spi:clock=SCK,data=MOSI,enable=CS \
+        -e "flash: ^ 9F" -e "frequency(SCK)=7M..9M" -o boot.json
+
+The result is JSON, with an exit code for each kind of outcome. `boot.json` opens in the
+graphical analyzer. [docs/command.md](docs/command.md) has the details, and
+`logicport --help` the options.
+
+`logicport serve` opens the graphical analyzer for browsers without WebUSB, such as
+Firefox and Safari. It listens on this machine only, and holds the LogicPort while a
+browser window is open.
 
 ## More
 
+- [Command line](docs/command.md)
 - [sigrok driver and PulseView](docs/sigrok.md)
 - [Protocol](docs/protocol.md)
 - [Development](docs/development.md): layout, tests, tools, USB captures, test signal
