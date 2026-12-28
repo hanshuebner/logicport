@@ -80,9 +80,16 @@ the demo signals.
 - [Protocol](docs/protocol.md)
 - [Development](docs/development.md): layout, tests, tools, USB captures, test signal
 
-## Credits and rights
+## Credits and license
 
 The work started from the USB logs on the
-[sigrok wiki](https://sigrok.org/wiki/Intronix_Logicport_LA1034). The sigrok driver is
-licensed under the GNU GPL, version 3 or later, like libsigrok. The firmware belongs to
-Intronix and is not part of this repository. This project is not affiliated with Intronix.
+[sigrok wiki](https://sigrok.org/wiki/Intronix_Logicport_LA1034). This project is not
+affiliated with Intronix.
+
+This repository is under the [MIT license](LICENSE), with two exceptions:
+
+- The sigrok driver in `sigrok/` is under the GNU GPL, version 3 or later, like libsigrok.
+- `tools/pico_counter/pico_sdk_import.cmake` comes from the Raspberry Pi Pico SDK and is
+  under its BSD 3-clause license.
+
+The firmware belongs to Intronix and is not part of this repository.
