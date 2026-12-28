@@ -9,6 +9,8 @@ The LogicPort samples 34 channels at up to 500 MHz. Its software from Intronix r
 on Windows. This project makes it usable elsewhere:
 
 - **A web page** talks to the LogicPort over WebUSB, with nothing to install.
+- **A local server** does the USB access for browsers without WebUSB, or on the machine
+  that the LogicPort is connected to.
 - **A command** captures and checks signals for automated tests.
 - **A driver for libsigrok** makes it available to sigrok-cli and PulseView.
 - **The protocol** is [documented](docs/protocol.md): FPGA configuration, registers,
@@ -33,7 +35,11 @@ From a checkout:
    Download it and choose the file; the page takes the firmware out of it, on your
    computer, and keeps it in the browser.
 
-From then on the page connects by itself.
+From then on the page connects by itself. Browsers without WebUSB, such as Firefox and
+Safari, can use the [local server](#usb-access-through-the-server).
+
+The operating system has to give access to the device, for the page as well as for the
+server and the command:
 
 | System | Needs |
 |---|---|
@@ -62,13 +68,51 @@ is kept in the browser.
 The memory holds up to 2048 changes of the enabled channels, or 2048 samples at 500 MHz.
 Rows that are not displayed are not recorded, so removing rows makes captures longer.
 
-## Command line
+## Installing the command
 
-The `logicport` command captures, decodes and checks signals from scripts, test benches
-and coding agents. It needs [Node.js](https://nodejs.org) 22 or later:
+The `logicport` command contains the local server and the command line. It needs
+[Node.js](https://nodejs.org) 22 or later:
 
     npm install -g git+https://code.netzhansa.com/hanshuebner/logicport.git
     logicport firmware logicport_2371.exe      # once, with the vendor's installer
+    logicport status                           # tells whether the LogicPort responds
+
+It reaches the LogicPort through the npm package `usb`, which comes with compiled
+libraries for macOS, Linux and Windows. The firmware is stored for the user who runs the
+command, separately from the one in the browser.
+
+## USB access through the server
+
+    logicport serve
+
+This opens the graphical analyzer at <http://localhost:1034/>. The server talks to the
+LogicPort, and the browser only displays, so any current browser will do.
+
+| Option | |
+|---|---|
+| `--port 1034` | another port |
+| `--no-browser` | does not open a browser window |
+| `--save-dir DIR` | the folder for stored acquisitions, by default `LogicPort` in the home directory |
+| `--serial NUMBER` | selects one of several LogicPorts |
+| `--demo` | simulated signals |
+
+The server uses the LogicPort while a browser window is open, and frees it three seconds
+after the last one is closed. All windows show the same acquisitions.
+
+**LogicPort on another machine:** the server accepts connections from its own machine
+only. An SSH tunnel makes it available elsewhere; the port has to be the same on both sides:
+
+    ssh -t -L 1034:localhost:1034 HOST logicport serve --no-browser
+
+Then open <http://localhost:1034/>; Ctrl-C ends the server and the tunnel. The command and
+the firmware have to be installed on the other machine, and acquisitions are stored there. On Linux, the udev rule above gives access to the user
+at the screen. For a login over SSH, replace `TAG+="uaccess"` by
+`GROUP="plugdev", MODE="0660"` and add the user to that group.
+
+## Command line
+
+The command captures, decodes and checks signals from scripts, test benches and coding
+agents:
 
     logicport status -n CS=D13,SCK=D14
     logicport check -n CS=D13,SCK=D14,MOSI=D15 -t CS=fall --run "./reset-board" \
@@ -78,10 +122,6 @@ and coding agents. It needs [Node.js](https://nodejs.org) 22 or later:
 The result is JSON, with an exit code for each kind of outcome. `boot.json` opens in the
 graphical analyzer. [docs/command.md](docs/command.md) has the details, and
 `logicport --help` the options.
-
-`logicport serve` opens the graphical analyzer for browsers without WebUSB, such as
-Firefox and Safari. It listens on this machine only, and holds the LogicPort while a
-browser window is open.
 
 ## More
 
