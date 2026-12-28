@@ -116,6 +116,8 @@ export class LogicPort {
   async start(attempts = 5) {
     await this.ctl(SET_BITMODE, 0);
     await this.ctl(SET_LATENCY, 2);
+    // A program that was cut off can leave a reply unread. The FPGA takes no commands until it has sent all of it.
+    for (let i = 0; i < 100 && (await this.rawIn(10)).length; i++);
     await this.purge();
     let error;
     for (let i = 0; i < attempts; i++) {
