@@ -115,7 +115,8 @@ export class DemoAnalyzer {
     if (!s.enabled) throw new SettingsError("no channel is enabled");
     const { combine } = s.trigger;
     this.settings = { ...s, state, dt: 1 / rate, immediate: immediate || combine === "immediate", level: s.trigger[combine === "B" || combine === "A then B" ? "B" : "A"] };
-    this.t0 = Math.random() * PERIOD;
+    this.t0 = this.started ? Math.random() * PERIOD : 0; // the first acquisition shows the start of the text
+    this.started = true;
     this.deadline = performance.now() + 150;
     this.threshold = s.threshold ?? 1.4;
     this.capture = this.acquire(false);

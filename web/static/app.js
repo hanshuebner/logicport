@@ -15,6 +15,7 @@ import { ask, check, closeMenus, download, el, menu, select, toast } from "./ui.
 import { CURSOR_COLORS, WaveView, rowHeight } from "./wave.js";
 
 const $ = id => document.getElementById(id);
+const NARROW = matchMedia("(max-width: 860px)"); // the table then has the columns signal, pattern, edge and used cursors
 const { CURSORS } = P;
 const PROBES = ["#15191a", "#8a5a33", "#e0352b", "#f08a24", "#f0d52c", "#2fae4a", "#3a78e8", "#a44fd6"];
 const PROBE_TRACES = ["#c9d2cd", "#c98f5e", "#ff6b60", "#ffa64d", "#f2dd4e", "#53e07c", "#75a5ff", "#cf86f5"];
@@ -338,9 +339,10 @@ const app = window.app = {
   // ---- the table at the left
 
   buildRows() {
-    const p = this.project, levels = ["A", "B"].filter(l => p.trigger.combine === "immediate" ? l === "A" : P.usesLevel(p.trigger.combine, l)), cols = p.options.valueColumns;
-    const width = this.nameWidth ||= load("nameWidth", 150);
-    const widths = [width, 66, 46, ...levels.flatMap(() => [58, 44]), ...cols.map(c => (c ? 96 : 62))];
+    const p = this.project, levels = ["A", "B"].filter(l => p.trigger.combine === "immediate" ? l === "A" : P.usesLevel(p.trigger.combine, l)), cols = p.options.valueColumns, narrow = NARROW.matches;
+    const width = this.nameWidth ||= load("nameWidth", narrow ? 96 : 150);
+    const widths = [width, ...(narrow ? [] : [66, 46]), ...levels.flatMap(() => (narrow ? [50, 40] : [58, 44])), ...cols.filter(c => c || !narrow).map(c => (c ? (narrow ? 86 : 96) : 62))];
+    document.documentElement.classList.toggle("narrow", narrow);
     document.documentElement.style.setProperty("--columns", widths.map(w => w + "px").join(" "));
     document.documentElement.style.setProperty("--left", widths.reduce((a, b) => a + b) + "px");
     const places = [["", "–"], ["R", "Reference"], ["T", "Trigger"], ...CURSORS.map(c => [c, `Cursor ${c}`])];
@@ -350,13 +352,28 @@ const app = window.app = {
     this.widths = widths;
     $("corner").replaceChildren(el("div", {}, "Signal"), el("div", {}, "Wire"), el("div", {}, "Status"),
       ...levels.flatMap(l => [el("div", {}, `Pattern ${l}`), el("div", {}, `Edge ${l}`)]),
-      ...cols.map((c, i) => el("div", {}, select(places, c, v => this.edit(q => { q.options.valueColumns[i] = v; }), { "aria-label": "Values at", style: { color: CURSOR_COLORS[c] || "" } }))), grip);
+      ...cols.map((c, i) => el("div", { class: c ? "" : "unused" }, select(places, c, v => this.edit(q => { q.options.valueColumns[i] = v; }), { "aria-label": "Values at", style: { color: CURSOR_COLORS[c] || "" } }))), grip);
     const rows = P.displayRows(p);
     this.cells = { status: [], values: [] };
     const nodes = rows.map(r => this.rowNode(r, levels, cols));
     if (!nodes.length) nodes.push(el("div", { class: "empty" }, "No rows. ", el("button", { onclick: () => dialogs.addRows(this) }, "Add rows…")));
     $("rows").replaceChildren(...nodes);
     this.showStatus();
+  },
+
+  // In a frame with the attribute data-fit, the frame becomes as high as the signals need.
+  fitFrame() {
+    let frame = null;
+    try { frame = window.frameElement; } catch { /* of another site */ }
+    if (!frame || !("fit" in frame.dataset)) return;
+    const fit = () => {
+      if (this.tab !== "waves") return;
+      const rows = [...$("rows").children].reduce((h, r) => h + r.getBoundingClientRect().height, 0);
+      frame.style.height = `${Math.ceil(Math.max(420, Math.min(1000, innerHeight - $("scroller").clientHeight + rows)))}px`;
+    };
+    const sizes = new ResizeObserver(fit), watch = () => { sizes.disconnect(); for (const n of [$("tools"), $("top"), ...$("rows").children]) sizes.observe(n); fit(); };
+    new MutationObserver(watch).observe($("rows"), { childList: true });
+    watch();
   },
 
   sizeColumns() {
@@ -368,7 +385,7 @@ const app = window.app = {
   rowNode(r, levels, cols) {
     const p = this.project, g = r.kind === "group" ? r.group : null, node = el("div", { class: `rowline ${r.kind}`, style: { height: rowHeight(r) + "px" } });
     node.dataset.row = r.row;
-    const name = el("div", { class: "name", title: g ? g.name : p.signals[r.wire] },
+    const name = el("div", { class: "name", title: g ? g.name : `${p.signals[r.wire]} (${WIRES[r.wire]})` },
       g && el("button", { class: "twist", "aria-label": r.expanded ? "Collapse" : "Expand", onclick: () => this.edit(q => { q.rows[r.row].expanded = !r.expanded; }) }, r.expanded ? "▾" : "▸"), el("span", {}, g ? g.name : p.signals[r.wire]));
     name.addEventListener("dblclick", e => { if (!e.target.closest("button")) this.rowItems(r).find(x => x.label.endsWith("…")).action(); });
     this.dragRow(name, r, node);
@@ -397,7 +414,7 @@ const app = window.app = {
       }
     }
     for (const c of cols) {
-      const cell = el("div", { class: "value" });
+      const cell = el("div", { class: c ? "value" : "value unused" });
       this.cells.values.push([c, r, cell]);
       node.append(cell);
     }
@@ -627,6 +644,7 @@ const app = window.app = {
     $("file").onchange = e => { if (e.target.files[0]) this.open(e.target.files[0]); e.target.value = ""; };
     addEventListener("dragover", e => e.preventDefault());
     addEventListener("drop", e => { e.preventDefault(); if (e.dataTransfer.files[0]) this.open(e.dataTransfer.files[0]); });
+    NARROW.addEventListener("change", () => { this.nameWidth = 0; this.buildRows(); this.wave.resize(); });
     addEventListener("keydown", e => this.key(e));
     addEventListener("pagehide", () => this.keep());
 
@@ -647,6 +665,7 @@ const app = window.app = {
     if (old) try { this.restore(old); restored = true; } catch (e) { console.error(e); }
     if (!restored) { this.setProject(DEMO ? demoProject() : this.project); requestAnimationFrame(() => this.wave.setView(DEMO ? 150 : 0, 1)); }
     this.runAtStart = DEMO && !restored;
+    this.fitFrame();
     this.showDevice();
     this.connect();
   },

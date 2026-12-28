@@ -36,7 +36,7 @@ with sync_playwright() as p:
     pg.wait_for_function("app.real && !app.busy")
     check("starts with an acquisition", js("app.device.demo && app.cap.bit(app.cap.trigger, 13) === 0 && app.cap.bit(app.cap.trigger - 1, 13) === 1"))
     texts = js("Object.fromEntries(app.project.groups.filter(g => g.decoder).map(g => [g.name, app.interp.get(app.cap, app.project, g).list.map(a => a.text)]))")
-    check("SPI, I2C and serial text decoded", "9Fh" in texts["Flash"] and any("A5" in t for t in texts["I2C"]) and len(texts["Console"]) > 3, {k: v[:8] for k, v in texts.items()})
+    check("SPI, I2C and serial text decoded", "9Fh" in texts["Flash"] and any("A5" in t for t in texts["I2C"]) and texts["Console"][:4] == ["H", "e", "l", "l"], {k: v[:8] for k, v in texts.items()})
     pg.wait_for_timeout(400)
     if SHOTS: pg.screenshot(path=f"{SHOTS}/analyzer.png")
     run = """async (change) => { app.edit(new Function('p', change)); const n = app.status.count; app.run('single'); while (app.status.count === n || app.busy) await new Promise(r => setTimeout(r, 10)); const c = app.cap; return [c.lo[c.runAt(c.trigger)] & 1023, c.total, c.period]; }"""
@@ -59,6 +59,13 @@ with sync_playwright() as p:
     pg.wait_for_function("app.device.demo"); pg.reload(); pg.wait_for_function("app.device.demo")
     check("demo signals chosen from the menu, also after a reload", True)
     check("no errors in the console", not log, log)
+    # as wide as the text of a blog post
+    n = b.new_page(viewport={"width": 710, "height": 640}, device_scale_factor=2); n.goto(url + "?demo"); n.wait_for_function("app.real && !app.busy"); n.wait_for_timeout(400)
+    check("narrow window leaves room for the waveforms", n.evaluate("app.wave.width") > 400, n.evaluate("app.wave.width"))
+    check("columns match their titles", n.evaluate("""() => { const x = e => [...e.children].filter(c => getComputedStyle(c).display !== 'none' && getComputedStyle(c).position !== 'absolute').map(c => Math.round(c.getBoundingClientRect().left)).join(); const t = x(document.querySelector('#corner')); return [...document.querySelectorAll('.rowline')].every(r => x(r) === t); }"""))
+    if SHOTS: n.screenshot(path=f"{SHOTS}/narrow.png")
+    n.set_viewport_size({"width": 1300, "height": 700}); n.wait_for_timeout(300)
+    check("widening brings the columns back", n.evaluate("getComputedStyle(document.querySelector('#corner').children[1]).display !== 'none' && app.nameWidth === 150"))
     # a browser without WebUSB
     c = b.new_context(); c.add_init_script("delete Navigator.prototype.usb"); q = c.new_page(); q.goto(url)
     q.wait_for_function("app.device.error"); q.click("#device"); q.get_by_role("menuitem", name="Demo signals").click(); q.wait_for_function("app.device.demo")
