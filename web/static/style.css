@@ -29,6 +29,8 @@ input[type=range], input[type=checkbox] { accent-color: var(--accent); }
 .menubar button { background: none; border-color: transparent; }
 .menubar button:hover, .menubar button.open { background: var(--raised); border-color: transparent; }
 #title { flex: 1; text-align: center; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#device { border-color: transparent; background: none; max-width: 45vw; overflow: hidden; text-overflow: ellipsis; }
+#device.ask { background: var(--accent); color: var(--accent-ink); font-weight: 600; } #device.ask::before { display: none; }
 #device::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 7px; background: var(--error); }
 #device.ok::before { background: var(--accent); }
 

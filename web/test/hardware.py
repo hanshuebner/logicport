@@ -51,9 +51,12 @@ async def main():
         check("hardware frequency counter", abs(m["freq"]["32"] - 1e7) < 2e4 and abs(m["freq"]["0"] - 5e6) < 1e4, m["freq"])
         check("line status shows toggling", m["high"] & m["low"] & 0x1000003FF == 0x1000003FF)
         entered = lambda v: {"usePattern": True, "pattern": {"mask": M, "value": v, "when": "entered"}}
-        for rate in (100_000_000, 200_000_000, 500_000_000):
+        for rate in (100_000_000, 200_000_000):
             a, b = around(await run(entered(512), rate=rate))
             check(f"pattern at {rate // 10**6} MHz", b & M == 512 and a & M != 512, (a & M, b & M))
+        # one line only: at 500 MHz the trigger sees the lines of a counter change one after the other
+        a, b = around(await run({"useEdge": True, "rising": 512}, rate=500_000_000))
+        check("edge at 500 MHz", b & 512 and not a & 512, (a & M, b & M))
         a, b = around(await run(entered(100), "A then B", b=entered(105)))
         check("A then B", b & M == 105, (a & M, b & M))
         a, b = around(await run({"useValue": True, "prequalify": True, "value": {"mask": M, "op": "in", "low": 600, "high": 603}}))

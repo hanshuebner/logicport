@@ -10,12 +10,27 @@ protocol is in [docs/protocol.md](docs/protocol.md).
 
 ## Logic analyzer in the browser
 
+The page in `web/static` reaches the LogicPort in two ways.
+
+**From the browser itself**, over WebUSB, in Chrome, Edge and other browsers based on
+Chromium. `web/static` can be served by any web server over https, or on localhost:
+
+    python3 -m http.server -d web/static 8000
+
+The button at the top right lets the browser choose the LogicPort, and asks for the
+firmware: select the LogicPort installer, and the page takes the images out of it
+and keeps them in the browser. macOS needs no driver. Linux needs write access to
+the device (udev), Windows the WinUSB driver.
+
+**Through a local server**, in any browser:
+
     web/server.py            # opens http://localhost:1034
     web/server.py --demo     # simulated signals, no device
 
 It needs `uv` and the images in `firmware/` (see Tools). The server listens on this
 machine only. It holds the LogicPort while a browser window is open and frees it
-three seconds after the last one closes, so that sigrok can use it.
+three seconds after the last one closes, so that sigrok can use it. The menu at the
+top right switches such a page to WebUSB and back.
 
 - Sampling at 1 kHz to 500 MHz or with CLK1 or CLK2 and a qualifier, compression,
   inverted inputs, time limits; single, recurring and immediate acquisition
@@ -34,6 +49,8 @@ is kept in the browser.
     node web/test/model.mjs                   # capture model, measurements, trigger settings
     web/test/browser.py                       # the interface, with demo signals
     web/test/hardware.py                      # with the test signal below on D0-D9 and CLK1
+    web/test/usb.py SERIAL INSTALLER          # the same signal, over WebUSB in Chrome
+    node web/test/port.mjs INSTALLER firmware # WebUSB code against the Python code
     node web/test/vendor.mjs DIR              # interpreters against vendor exports
 
 `vendor.mjs` takes projects `ex_N.lpf` and the vendor software's exports of them,

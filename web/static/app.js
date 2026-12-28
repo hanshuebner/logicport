@@ -3,9 +3,12 @@
 import { WIRES, formatValue, parseValue, si } from "./capture.js";
 import { DECODERS } from "./decoders.js";
 import * as dialogs from "./dialogs.js";
+import { missingImages, stored } from "./firmware.js";
+import { FILTER } from "./logicport.js";
 import { parseLPF } from "./lpf.js";
 import { MEASUREMENTS, formatMeasurement, measure } from "./measure.js";
 import * as P from "./project.js";
+import { sigrokSession } from "./sigrok.js";
 import { StateList } from "./statelist.js";
 import { ask, check, closeMenus, download, el, menu, select, toast } from "./ui.js";
 import { CURSOR_COLORS, WaveView, rowHeight } from "./wave.js";
@@ -108,24 +111,93 @@ const app = window.app = {
 
   monitor() {
     const channels = [...new Set(this.project.measurements.filter(m => MEASUREMENTS[m.type].hardware).map(m => m.wire))];
-    const m = JSON.stringify({ t: "monitor", threshold: this.project.sample.threshold, channels });
-    if (m !== this.monitored && this.ws?.readyState === 1) { this.ws.send(m); this.monitored = m; }
+    const m = { t: "monitor", threshold: this.project.sample.threshold, channels }, key = JSON.stringify(m);
+    if (key !== this.monitored && (this.worker || this.ws?.readyState === 1)) { this.send(m); this.monitored = key; }
   },
 
   send(m) {
-    if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); else toast("The server is not running.", true);
+    if (this.worker) this.worker.postMessage(m);
+    else if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m));
+    else toast("There is no connection to the LogicPort.", true);
   },
 
-  connect() {
+  // The LogicPort is reached through web/server.py if that serves the page, or by the browser itself.
+  async connect() {
+    this.server = await fetch("server.json").then(r => r.ok, () => false);
+    if (this.server && localStorage.link !== "usb") this.connectServer(); else this.connectUSB();
+  },
+
+  connectServer() {
     const ws = this.ws = new WebSocket(`ws://${location.host}/ws`);
     ws.onopen = () => { this.monitored = ""; this.monitor(); };
     ws.onmessage = e => this.receive(JSON.parse(e.data));
     ws.onclose = () => {
-      this.device = { connected: false, error: "server not running" };
-      this.status = { ...this.status, phase: "idle" };
-      this.showDevice(); this.showStatus();
-      setTimeout(() => this.connect(), 1500);
+      if (this.ws !== ws) return;
+      this.offline("server not running");
+      setTimeout(() => { if (this.ws === ws) this.connectServer(); }, 1500);
     };
+  },
+
+  connectUSB() {
+    if (!navigator.usb) { this.offline(isSecureContext ? "this browser cannot use USB, Chrome and Edge can" : "USB needs a page from https or localhost"); return; }
+    const w = this.worker = new Worker("device.js", { type: "module" });
+    w.onmessage = e => { if (e.data.t === "closed") w.done(); else if (this.worker === w) this.receive(e.data); };
+    w.onerror = e => { this.offline(e.message || "the USB worker failed"); };
+    this.monitored = "";
+    this.monitor();
+  },
+
+  offline(error) {
+    this.device = { connected: false, error };
+    this.status = { ...this.status, phase: "idle" };
+    this.showDevice();
+  },
+
+  async setLink(link) {
+    localStorage.link = link;
+    const w = this.worker, ws = this.ws;
+    this.worker = this.ws = null;
+    this.offline("");
+    if (w) await new Promise(done => { w.done = done; w.postMessage({ t: "close" }); setTimeout(done, 3000); });
+    ws?.close();
+    if (link === "usb") this.connectUSB(); else this.connectServer();
+  },
+
+  async chooseDevice() {
+    try { await navigator.usb.requestDevice({ filters: [FILTER] }); } catch (e) { if (e.name !== "NotFoundError") toast(e.message, true); return; }
+    if ((await missingImages()).length) dialogs.firmware(this); else this.worker.postMessage({ t: "wake" });
+  },
+
+  deviceClick(b) {
+    const d = this.device, r = b.getBoundingClientRect();
+    if (d.choose) { this.chooseDevice(); return; }
+    if (d.firmware) { dialogs.firmware(this); return; }
+    const usb = !!this.worker;
+    const items = [usb && { label: "Choose the LogicPort…", action: () => this.chooseDevice() }, usb && { label: "Load the firmware…", action: () => dialogs.firmware(this) },
+      this.server && usb && "-", this.server && { label: "Connect through the server", checked: !usb, action: () => usb && this.setLink("server") },
+      this.server && { label: "Connect from the browser", checked: usb, disabled: !navigator.usb, action: () => usb || this.setLink("usb") }].filter(Boolean);
+    if (items.length) menu(items, r.left, r.bottom + 2);
+  },
+
+  // Store an acquisition: the server writes it to its folder, the browser to one the user chose.
+  store(content) {
+    const { kind, name } = this.project.save;
+    if (!this.worker) { this.send({ t: "save", kind, name, content }); return; }
+    this.storing = (this.storing || Promise.resolve()).then(async () => {
+      const dir = await stored("folder");
+      if (!dir || await dir.queryPermission({ mode: "readwrite" }) !== "granted") throw new Error("choose the folder again in Save on acquisition");
+      const base = name.replace(/[^\p{L}\p{N}_. -]/gu, "_").replace(/^[. ]+|[. ]+$/g, "").slice(0, 100) || "acquisition", ext = kind === "csv" ? ".csv" : ".json";
+      for (let n = 1; ; n++) {
+        const file = `${base}-${String(n).padStart(4, "0")}${ext}`;
+        const used = await dir.getFileHandle(file).then(() => true, e => { if (e.name === "NotFoundError") return false; if (e.name === "TypeMismatchError") return true; throw e; });
+        if (used) continue;
+        const w = await (await dir.getFileHandle(file, { create: true })).createWritable();
+        await w.write(content);
+        await w.close();
+        toast(`Saved ${dir.name}/${file}`);
+        return;
+      }
+    }).catch(e => toast(`Saving failed: ${e.message}.`, true));
   },
 
   receive(m) {
@@ -148,7 +220,7 @@ const app = window.app = {
     this.real = true;
     if (first) this.wave.zoomAll();
     this.wave.setView(this.view.ref);
-    if (p.save.on) this.send({ t: "save", kind: p.save.kind, name: p.save.name, content: p.save.kind === "csv" ? P.csv(cap, p, this.interp) : JSON.stringify(this.content()) });
+    if (p.save.on) this.store(p.save.kind === "csv" ? P.csv(cap, p, this.interp) : JSON.stringify(this.content()));
   },
 
   // ---- files
@@ -177,9 +249,7 @@ const app = window.app = {
     const { cap, project: p } = this, name = p.name;
     if (o.kind === "png") { this.wave.image().toBlob(b => download(`${name}.png`, b)); return; }
     if (o.kind === "sr") {
-      const r = await fetch("/export.sr", { method: "POST", body: JSON.stringify(P.packCapture(cap)) });
-      if (!r.ok) throw new Error(await r.text());
-      download(`${name}.sr`, await r.blob());
+      download(`${name}.sr`, await sigrokSession(cap));
       return;
     }
     let from = 0, to = cap.total;
@@ -416,8 +486,8 @@ const app = window.app = {
 
   showDevice() {
     const d = this.device, n = $("device");
-    n.className = d.connected ? "ok" : "";
-    n.textContent = d.connected ? (d.demo ? "Demo signals" : `LogicPort ${d.serial || ""}`) : `Not connected${d.error ? ": " + d.error : ""}`;
+    n.className = d.connected ? "ok" : d.choose || d.firmware ? "ask" : "";
+    n.textContent = d.connected ? (d.demo ? "Demo signals" : `LogicPort ${d.serial || ""}`) : d.choose ? "Connect the LogicPort…" : d.firmware ? "Load the firmware…" : `Not connected${d.error ? ": " + d.error : ""}`;
     this.showStatus();
   },
 
@@ -559,6 +629,7 @@ const app = window.app = {
     this.statusCells = { phase, count, measures };
     $("status").append(phase, ...measures.map(m => m[2]));
 
+    $("device").onclick = e => this.deviceClick(e.currentTarget);
     this.setTab("waves");
     const old = load("session", null);
     let restored = false;

@@ -2,6 +2,7 @@
 
 import { WIRES, FORMATS, si, parseTime } from "./capture.js";
 import { DECODERS, defaults } from "./decoders.js";
+import { keep, keepImages, missingImages, readImages, stored } from "./firmware.js";
 import { MEASUREMENTS } from "./measure.js";
 import { COMBINATIONS, CURSORS, acquisitionSettings, groupWires, usesLevel } from "./project.js";
 import { check, dialog, el, field, input, select } from "./ui.js";
@@ -216,10 +217,35 @@ export function triggerSetup(app) {
 
 export function saveOnAcquisition(app) {
   const s = copy(app.project.save);
+  // The browser asks for the folder; it has to be asked again after the page was closed.
+  const folder = el("button", { type: "button", onclick: async () => {
+    try { const d = await showDirectoryPicker({ id: "logicport", mode: "readwrite" }); await keep("folder", d); folder.textContent = d.name; ready = true; } catch (e) { if (e.name !== "AbortError") throw e; }
+  } }, "Choose…");
+  let ready = false;
+  if (app.worker) stored("folder").then(async d => { if (d) { ready = await d.queryPermission({ mode: "readwrite" }) === "granted"; folder.textContent = ready ? d.name : `Choose ${d.name} again…`; } });
   dialog("Save on acquisition", [check("Store every acquisition on disk", s.on, v => { s.on = v; }),
     el("div", { class: "cols" }, field("Name", input(s.name, v => { s.name = v.trim() || "acquisition"; })), field("As", select([["project", "Project with data"], ["csv", "CSV list"]], s.kind, v => { s.kind = v; }))),
-    el("p", { class: "hint" }, "Files get a running number, in the server's save folder (~/LogicPort unless started with --save-dir). Use it with recurring acquisition to wait for rare events.")],
-  [["Cancel"], ["OK", () => app.edit(p => { p.save = s; }), "primary"]]);
+    app.worker ? field("Folder", folder) : null,
+    el("p", { class: "hint" }, "Files get a running number", app.worker ? "." : ", in the server's save folder (~/LogicPort unless started with --save-dir).", " Use it with recurring acquisition to wait for rare events.")],
+  [["Cancel"], ["OK", () => {
+    if (s.on && app.worker && !ready) throw new Error("Choose a folder.");
+    app.edit(p => { p.save = s; });
+  }, "primary"]]);
+}
+
+export function firmware(app) {
+  const file = el("input", { type: "file", multiple: true, accept: ".exe,.ccf,.bin" });
+  dialog("Firmware", [el("p", {}, "The LogicPort needs firmware from Intronix. It comes with their software: download the ",
+    el("a", { href: "http://www.pctestinstruments.com/downloads.htm", target: "_blank", rel: "noreferrer" }, "LogicPort installer"), " and choose the file here. It is read in the browser and not run."),
+  field("Installer, LogicPort.ccf or image files", file),
+  el("p", { class: "hint" }, "The firmware stays in this browser, so this is needed once.")],
+  [["Cancel"], ["Load", async () => {
+    if (!file.files.length) throw new Error("Choose a file.");
+    await keepImages(await readImages(file.files));
+    const missing = await missingImages();
+    if (missing.length) throw new Error(`Still missing: ${missing.map(n => `image${n}.bin`).join(", ")}.`);
+    app.worker?.postMessage({ t: "wake" });
+  }, "primary"]]);
 }
 
 export function exportData(app) {

@@ -4,7 +4,7 @@
 # dependencies = ["aiohttp", "pyusb"]
 # ///
 """Logic analyzer in the browser, for the Intronix LogicPort LA1034."""
-import argparse, asyncio, io, json, pathlib, queue, re, sys, threading, time, webbrowser
+import argparse, asyncio, json, pathlib, queue, re, sys, threading, time, webbrowser
 
 from aiohttp import WSMsgType, web
 
@@ -15,7 +15,6 @@ from demo import DemoAnalyzer
 HERE = pathlib.Path(__file__).resolve().parent
 POLL = 0.1  # seconds between updates of line status and frequency
 RELEASE = 3  # seconds without a browser until the device is released
-MAX_EXPORT = 100_000_000  # samples
 MIN_INTERVAL = 0.05  # seconds between recurring acquisitions
 
 
@@ -247,23 +246,15 @@ class Server:
     async def index(self, request):
         return web.FileResponse(HERE / "static/index.html")
 
-    async def export_sigrok(self, request):
-        c = await request.json()
-        rate = round(1 / float(c["period"]))
-        if sum(c["lengths"]) > MAX_EXPORT:
-            raise web.HTTPBadRequest(text=f"a sigrok session holds every sample, the limit here is {MAX_EXPORT} samples")
-        if rate < 1000:
-            raise web.HTTPBadRequest(text="the sample rate is below 1 kHz")
-        runs = [(lo | hi << 32, n, 0) for lo, hi, n in zip(c["lo"], c["hi"], c["lengths"])]
-        out = io.BytesIO()
-        await asyncio.to_thread(analyzer.write_sr, out, runs, rate)
-        return web.Response(body=out.getvalue(), content_type="application/octet-stream")
+    async def info(self, request):
+        """Tells the page that there is a server to connect to."""
+        return web.json_response({"program": "logicport"})
 
     def app(self):
-        app = web.Application(middlewares=[self.guard], client_max_size=64 << 20)
+        app = web.Application(middlewares=[self.guard])
         app.router.add_get("/", self.index)
         app.router.add_get("/ws", self.socket)
-        app.router.add_post("/export.sr", self.export_sigrok)
+        app.router.add_get("/server.json", self.info)
         app.router.add_static("/", HERE / "static")
 
         async def start(_):

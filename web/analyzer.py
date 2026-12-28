@@ -3,7 +3,7 @@ import pathlib, sys, time
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools"))
-from logicport import CONF_DONE, LogicPort, write_sr  # noqa: E402
+from logicport import CONF_DONE, LogicPort  # noqa: E402
 
 ALL = (1 << 34) - 1
 STATE_IMAGES = {-1: 1, 0: 5, 1: 0}  # sample point before, at and after the clock edge
