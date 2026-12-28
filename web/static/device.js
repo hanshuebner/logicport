@@ -1,10 +1,12 @@
 // A worker which owns the LogicPort on WebUSB. It takes and sends the messages of web/server.py.
 
 import { Analyzer, SettingsError } from "./analyzer.js";
+import { DemoAnalyzer } from "./demo.js";
 import { loadImage } from "./firmware.js";
 import { FILTER, sleep } from "./logicport.js";
 
 const POLL = 100, RETRY = 1500, MIN_INTERVAL = 20; // ms
+const demo = location.search === "?demo"; // simulated signals
 const queue = [];
 let wake = () => {}, dev = null, job = null, phase = "idle", count = 0, high = 0, low = 0, freq = {}, turn = 0, polled = 0, state = "";
 let monitor = { threshold: 1.4, channels: [] };
@@ -12,7 +14,7 @@ let monitor = { threshold: 1.4, channels: [] };
 const arrived = ms => (queue.length ? null : new Promise(r => { const t = setTimeout(r, ms); wake = () => { clearTimeout(t); r(); }; }));
 const status = () => postMessage({ t: "status", phase, count, high, low, freq });
 const end = () => { job = null; phase = "idle"; status(); };
-const setState = s => { const m = { t: "device", connected: false, error: "", serial: "", demo: false, usb: true, ...s }, k = JSON.stringify(m); if (k !== state) { state = k; postMessage(m); } };
+const setState = s => { const m = { t: "device", connected: false, error: "", serial: "", demo, ...s }, k = JSON.stringify(m); if (k !== state) { state = k; postMessage(m); } };
 
 async function drop(error) {
   const d = dev;
@@ -23,6 +25,7 @@ async function drop(error) {
 }
 
 async function open() {
+  if (demo) { dev = new DemoAnalyzer(); setState({ connected: true, serial: dev.serial }); return; }
   const d = (await navigator.usb.getDevices()).find(d => d.vendorId === FILTER.vendorId && d.productId === FILTER.productId);
   if (!d) { setState({ choose: true }); return; }
   if (!await loadImage(7)) { setState({ firmware: true }); return; }
@@ -92,7 +95,7 @@ async function step() {
 }
 
 onmessage = e => { queue.push(e.data); wake(); };
-navigator.usb.onconnect = () => wake();
+if (navigator.usb) navigator.usb.onconnect = () => wake();
 
 for (;;) {
   try {

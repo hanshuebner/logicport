@@ -1,6 +1,7 @@
 // The application: state, server connection, menus, the signal table.
 
 import { WIRES, formatValue, parseValue, si } from "./capture.js";
+import { demoProject } from "./demo.js";
 import { DECODERS } from "./decoders.js";
 import * as dialogs from "./dialogs.js";
 import { missingImages, stored } from "./firmware.js";
@@ -22,6 +23,7 @@ const SCHEMES = { phosphor: "Green phosphor", probe: "Probe colours", light: "Li
 const COLORS = { "": "Default", "#53e07c": "Green", "#75a5ff": "Blue", "#ff6b60": "Red", "#ffa64d": "Orange", "#f2dd4e": "Yellow", "#cf86f5": "Violet", "#2ed3d9": "Cyan" };
 const PHASES = { idle: "Ready", prefill: "Filling before trigger", trigger: "Waiting for trigger", postfill: "Filling after trigger", done: "Reading" };
 const PAT = { X: "1", 1: "0", 0: "X" }, EDGE = { "": "r", r: "f", f: "b", b: "" }, EDGE_SIGN = { "": "", r: "↑", f: "↓", b: "↕" };
+const DEMO = new URLSearchParams(location.search).has("demo"), SESSION = DEMO ? "demoSession" : "session";
 const load = (key, def) => { try { return JSON.parse(localStorage.getItem(key)) ?? def; } catch { return def; } };
 
 const app = window.app = {
@@ -63,7 +65,7 @@ const app = window.app = {
   edited() { clearTimeout(this.saveTimer); this.saveTimer = setTimeout(() => this.keep(), 400); },
 
   keep() {
-    try { localStorage.session = JSON.stringify(this.content()); } catch { /* the storage is full or off */ }
+    try { localStorage[SESSION] = JSON.stringify(this.content()); } catch { /* the storage is full or off */ }
   },
 
   content() { return { program: "logicport-web", project: this.project, view: this.view, capture: this.real ? P.packCapture(this.cap) : null }; },
@@ -122,10 +124,14 @@ const app = window.app = {
   },
 
   // The LogicPort is reached through web/server.py if that serves the page, or by the browser itself.
+  // The address ?demo starts with simulated signals.
   async connect() {
     this.server = await fetch("server.json").then(r => r.ok, () => false);
-    if (this.server && localStorage.link !== "usb") this.connectServer(); else this.connectUSB();
+    const link = DEMO ? "demo" : localStorage.link;
+    this.openLink(link === "demo" || link === "usb" ? link : this.server ? "server" : "usb");
   },
+
+  openLink(link) { this.link = link; if (link === "server") this.connectServer(); else this.connectWorker(); },
 
   connectServer() {
     const ws = this.ws = new WebSocket(`ws://${location.host}/ws`);
@@ -138,9 +144,10 @@ const app = window.app = {
     };
   },
 
-  connectUSB() {
-    if (!navigator.usb) { this.offline(isSecureContext ? "this browser cannot use USB, Chrome and Edge can" : "USB needs a page from https or localhost"); return; }
-    const w = this.worker = new Worker("device.js", { type: "module" });
+  connectWorker() {
+    const demo = this.link === "demo";
+    if (!demo && !navigator.usb) { this.offline(isSecureContext ? "this browser cannot use USB, Chrome and Edge can" : "USB needs a page from https or localhost"); return; }
+    const w = this.worker = new Worker(demo ? "device.js?demo" : "device.js", { type: "module" });
     w.onmessage = e => { if (e.data.t === "closed") w.done(); else if (this.worker === w) this.receive(e.data); };
     w.onerror = e => { this.offline(e.message || "the USB worker failed"); };
     this.monitored = "";
@@ -155,16 +162,18 @@ const app = window.app = {
 
   async setLink(link) {
     localStorage.link = link;
+    if (DEMO) history.replaceState(null, "", location.pathname);
     const w = this.worker, ws = this.ws;
     this.worker = this.ws = null;
     this.offline("");
     if (w) await new Promise(done => { w.done = done; w.postMessage({ t: "close" }); setTimeout(done, 3000); });
     ws?.close();
-    if (link === "usb") this.connectUSB(); else this.connectServer();
+    this.openLink(link);
   },
 
   async chooseDevice() {
     try { await navigator.usb.requestDevice({ filters: [FILTER] }); } catch (e) { if (e.name !== "NotFoundError") toast(e.message, true); return; }
+    if (this.link !== "usb") await this.setLink("usb");
     if ((await missingImages()).length) dialogs.firmware(this); else this.worker.postMessage({ t: "wake" });
   },
 
@@ -172,12 +181,14 @@ const app = window.app = {
     const d = this.device, r = b.getBoundingClientRect();
     if (d.choose) { this.chooseDevice(); return; }
     if (d.firmware) { dialogs.firmware(this); return; }
-    const usb = !!this.worker;
-    const items = [usb && { label: "Choose the LogicPort…", action: () => this.chooseDevice() }, usb && { label: "Load the firmware…", action: () => dialogs.firmware(this) },
-      this.server && usb && "-", this.server && { label: "Connect through the server", checked: !usb, action: () => usb && this.setLink("server") },
-      this.server && { label: "Connect from the browser", checked: usb, disabled: !navigator.usb, action: () => usb || this.setLink("usb") }].filter(Boolean);
-    if (items.length) menu(items, r.left, r.bottom + 2);
+    const { link } = this, usb = link === "usb";
+    const items = [navigator.usb && { label: usb ? "Choose the LogicPort…" : "Connect the LogicPort over USB…", action: () => this.chooseDevice() }, usb && navigator.usb && { label: "Load the firmware…", action: () => dialogs.firmware(this) }, navigator.usb && "-",
+      this.server && { label: "Connect through the server", checked: link === "server", action: () => link === "server" || this.setLink("server") },
+      this.server && navigator.usb && { label: "Connect from the browser", checked: usb, action: () => usb || this.setLink("usb") }, this.demoItem()].filter(Boolean);
+    menu(items, r.left, r.bottom + 2);
   },
+
+  demoItem() { return { label: "Demo signals", checked: this.link === "demo", action: () => this.link === "demo" || this.setLink("demo") }; },
 
   // Store an acquisition: the server writes it to its folder, the browser to one the user chose.
   store(content) {
@@ -202,7 +213,7 @@ const app = window.app = {
 
   receive(m) {
     switch (m.t) {
-      case "device": this.device = m; this.showDevice(); break;
+      case "device": this.device = m; this.showDevice(); if (m.demo && this.runAtStart) { this.runAtStart = false; this.run("single"); } break;
       case "status": this.status = m; this.showStatus(); break;
       case "error": toast(m.message[0].toUpperCase() + m.message.slice(1) + (m.message.endsWith(".") ? "" : "."), true); break;
       case "saved": toast(`Saved ${m.path}`); break;
@@ -562,7 +573,7 @@ const app = window.app = {
       Setup: [{ label: "Signal names and logic sense…", action: () => dialogs.signalNames(this) }, { label: "Groups…", action: () => dialogs.manageGroups(this, false) }, { label: "Interpreters…", action: () => dialogs.manageGroups(this, true) },
         { label: "Measurements…", action: () => dialogs.measurements(this) }, "-", { label: "Sample mode…", key: "M", action: () => dialogs.sampleMode(this) }, { label: "Trigger…", key: "G", action: () => dialogs.triggerSetup(this) }],
       Acquisition: [{ label: "Single", key: "Space", disabled: busy || off, action: () => this.run("single") }, { label: "Recurring", key: "R", disabled: busy || off, action: () => this.run("recurring") },
-        { label: busy ? "Trigger now" : "Store at once", key: "I", disabled: off, action: () => this.advance() }, { label: "Stop", key: "Esc", disabled: !busy, action: () => this.halt() }, "-", { label: "Save on acquisition…", checked: p.save.on, action: () => dialogs.saveOnAcquisition(this) }],
+        { label: busy ? "Trigger now" : "Store at once", key: "I", disabled: off, action: () => this.advance() }, { label: "Stop", key: "Esc", disabled: !busy, action: () => this.halt() }, "-", { label: "Save on acquisition…", checked: p.save.on, action: () => dialogs.saveOnAcquisition(this) }, "-", this.demoItem()],
       View: [{ label: "Zoom in", key: "+", action: () => this.wave.zoom(0.5) }, { label: "Zoom out", key: "−", action: () => this.wave.zoom(2) }, { label: "Zoom to all data", key: "0", action: () => this.wave.zoomAll() }, "-",
         { label: "Go to the trigger", key: "T", action: () => this.jump("T") }, ...CURSORS.filter(c => p.cursors[c] !== null).map(c => ({ label: `Go to cursor ${c}`, key: c, color: CURSOR_COLORS[c], action: () => this.jump(c) })), "-",
         { label: "Next transition", key: "N", action: () => this.nextTransition(1) }, { label: "Previous transition", key: "P", action: () => this.nextTransition(-1) }],
@@ -631,10 +642,11 @@ const app = window.app = {
 
     $("device").onclick = e => this.deviceClick(e.currentTarget);
     this.setTab("waves");
-    const old = load("session", null);
+    const old = load(SESSION, null);
     let restored = false;
     if (old) try { this.restore(old); restored = true; } catch (e) { console.error(e); }
-    if (!restored) { this.setProject(this.project); requestAnimationFrame(() => this.wave.setView(0, 1)); }
+    if (!restored) { this.setProject(DEMO ? demoProject() : this.project); requestAnimationFrame(() => this.wave.setView(DEMO ? 150 : 0, 1)); }
+    this.runAtStart = DEMO && !restored;
     this.showDevice();
     this.connect();
   },
