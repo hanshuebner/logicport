@@ -150,6 +150,15 @@ fieldset:disabled { opacity: .45; } legend { padding: 0 6px; font-weight: 600; }
 .grouplist { list-style: none; margin: 0; padding: 0; } .grouplist li { display: grid; grid-template-columns: 130px 1fr auto auto; gap: 8px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--line); } .grouplist span { color: var(--soft); overflow: hidden; text-overflow: ellipsis; }
 .measures { display: flex; flex-direction: column; gap: 10px; }
 .keys { display: grid; grid-template-columns: auto 1fr; gap: 6px 20px; margin: 0; } .keys dt { font-weight: 600; } .keys dd { margin: 0; color: var(--soft); }
+.pinscroll { overflow-x: auto; flex: none; }
+.pinout { display: grid; grid-template-columns: repeat(20, minmax(0, 1fr)); min-width: 1040px; padding: 0 14px; justify-items: center; align-items: center; }
+.shroud { grid-column: 1 / -1; grid-row: 3 / 5; place-self: stretch; margin: 0 -12px; border: 5px solid var(--soft); border-radius: 4px; background: var(--wave-bg); position: relative; }
+.shroud::before { content: ""; position: absolute; top: -5px; left: calc(50% - 34px); width: 68px; height: 5px; background: var(--panel); }
+.pin { z-index: 1; width: 27px; height: 27px; margin: 10px 0; display: grid; place-items: center; border: 1px solid var(--soft); border-radius: 3px; background: var(--raised); font: 600 12px var(--mono); }
+.pin.ground { color: var(--soft); border-style: dashed; }
+.pinout .lead { margin: 7px 0; } .pinout .chip { padding-right: 4px; gap: 4px; font-size: 11px; } .nolead { font: 11px var(--mono); color: var(--soft); }
+.pinout .signal { writing-mode: vertical-rl; max-height: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; align-self: start; }
+.pinout .signal.upper { transform: rotate(180deg); align-self: end; }
 /* narrow windows */
 .narrow :is(#corner, .rowline) > :is(:nth-child(2), :nth-child(3), .unused) { display: none; }
 .narrow .rowline.child > .name { padding-left: 14px; }

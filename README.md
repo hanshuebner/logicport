@@ -62,7 +62,8 @@ It has been tested with Chrome on macOS.
 - Opens the vendor software's `.lpf` projects with their data. Saves projects as JSON,
   exports CSV, sigrok sessions and pictures, and can store every acquisition.
 
-The wheel zooms at the pointer, dragging scrolls. **Help** lists all keys. The session
+The wheel zooms at the pointer, dragging scrolls. **Pinout** in the top bar, or
+the key H, shows the input connector with the wire colours and signal names. **Help** lists all keys. The session
 is kept in the browser.
 
 The memory holds up to 2048 changes of the enabled channels, or 2048 samples at 500 MHz.

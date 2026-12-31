@@ -35,6 +35,10 @@ const app = window.app = {
   probeColor: w => PROBE_TRACES[w % 8],
   chip: w => el("span", { class: "chip", style: { "--probe": "" }, title: `Contact ${WIRES[w]}` }, WIRES[w]),
 
+  // Colours of a probe lead: channels follow the resistor code, clocks are white, ground (null) is gray.
+  leadColors: w => (w === null ? { wire: "#8b9290", contact: "#15191a" }
+    : w >= 32 ? { wire: "#ffffff", contact: CONTACTS[w === 32 ? 1 : 3] } : { wire: PROBES[w % 8], contact: CONTACTS[w >> 3] }),
+
   // ---- changes
 
   // Change a copy of the project, so that a refused change leaves no trace, and earlier states can come back.
@@ -395,9 +399,9 @@ const app = window.app = {
     node.append(name);
     if (g) node.append(el("div", { title: P.groupWires(g).map(w => WIRES[w]).join(" ") }, g.decoder ? "" : `${g.wires.length} bit`), el("div"));
     else {
-      const chip = this.chip(r.wire);
-      chip.style.setProperty("--probe", PROBES[r.wire % 8]);
-      chip.style.background = r.wire >= 32 ? CONTACTS[r.wire === 32 ? 1 : 3] : CONTACTS[r.wire >> 3];
+      const chip = this.chip(r.wire), colors = this.leadColors(r.wire);
+      chip.style.setProperty("--probe", colors.wire);
+      chip.style.background = colors.contact;
       const status = el("div", { class: "status", title: "T toggles, H high, L low" });
       this.cells.status.push([r.wire, status]);
       node.append(el("div", {}, chip), status);
@@ -597,7 +601,7 @@ const app = window.app = {
       View: [{ label: "Zoom in", key: "+", action: () => this.wave.zoom(0.5) }, { label: "Zoom out", key: "−", action: () => this.wave.zoom(2) }, { label: "Zoom to all data", key: "0", action: () => this.wave.zoomAll() }, "-",
         { label: "Go to the trigger", key: "T", action: () => this.jump("T") }, ...CURSORS.filter(c => p.cursors[c] !== null).map(c => ({ label: `Go to cursor ${c}`, key: c, color: CURSOR_COLORS[c], action: () => this.jump(c) })), "-",
         { label: "Next transition", key: "N", action: () => this.nextTransition(1) }, { label: "Previous transition", key: "P", action: () => this.nextTransition(-1) }],
-      Help: [{ label: "Keys and pointer", key: "?", action: () => dialogs.shortcuts() }],
+      Help: [{ label: "Connector pinout", key: "H", action: () => dialogs.pinout(this) }, { label: "Keys and pointer", key: "?", action: () => dialogs.shortcuts() }],
     };
   },
 
@@ -613,7 +617,7 @@ const app = window.app = {
       ArrowLeft: () => w.setView(this.view.ref - step()), ArrowRight: () => w.setView(this.view.ref + step()),
       ArrowUp: () => (this.tab === "states" ? this.states.scroll(-1) : w.scroller.scrollBy(0, -24)), ArrowDown: () => (this.tab === "states" ? this.states.scroll(1) : w.scroller.scrollBy(0, 24)),
       PageUp: () => (this.tab === "states" ? this.states.scroll(-20) : w.setView(this.view.ref - w.width * 0.4 * this.view.scale)), PageDown: () => (this.tab === "states" ? this.states.scroll(20) : w.setView(this.view.ref + w.width * 0.4 * this.view.scale)),
-      Home: () => w.goTo(0), End: () => w.goTo(this.cap.total), m: () => dialogs.sampleMode(this), g: () => dialogs.triggerSetup(this), "?": () => dialogs.shortcuts(),
+      Home: () => w.goTo(0), End: () => w.goTo(this.cap.total), m: () => dialogs.sampleMode(this), g: () => dialogs.triggerSetup(this), h: () => dialogs.pinout(this), "?": () => dialogs.shortcuts(),
       ...Object.fromEntries(CURSORS.map(c => [c.toLowerCase(), () => this.jump(c)])),
     }[k.length === 1 ? k.toLowerCase() : k];
     if (f) { e.preventDefault(); f(); }
@@ -634,7 +638,7 @@ const app = window.app = {
     }
     document.addEventListener("menusclosed", () => { if (!document.querySelector(".menu")) { current = null; [...bar.children].forEach(x => x.classList.remove("open")); } });
 
-    const click = { single: () => this.run("single"), recurring: () => this.run("recurring"), advance: () => this.advance(), halt: () => this.halt(), triggerButton: () => dialogs.triggerSetup(this),
+    const click = { single: () => this.run("single"), recurring: () => this.run("recurring"), advance: () => this.advance(), halt: () => this.halt(), triggerButton: () => dialogs.triggerSetup(this), pinout: () => dialogs.pinout(this),
       zoomIn: () => this.wave.zoom(0.5), zoomOut: () => this.wave.zoom(2), zoomAll: () => this.wave.zoomAll() };
     for (const [id, f] of Object.entries(click)) $(id).onclick = e => { f(); if (e.detail) $(id).blur(); };
     const sample = (id, key, f = x => x) => $(id).addEventListener("change", e => { const v = f(+e.target.value); if (isFinite(v)) this.edit(p => { p.sample[key] = v; }); else this.showControls(); });

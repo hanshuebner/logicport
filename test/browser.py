@@ -143,6 +143,20 @@ def run(pg, save_dir):
         check(f"dialog {title}", title in pg.locator("dialog h2").inner_text())
         shot(title.split()[0]); pg.get_by_role("button", name="OK").click()
 
+    # connector pinout: positions looking into the connector, notch up
+    pg.click("#pinout")
+    pins = js("""[...document.querySelectorAll('dialog .pin')].map(e => { const r = e.getBoundingClientRect(); return [+e.textContent, r.x, r.y, e.title.split(': ')[1]]; })""")
+    rows = [[p[0] for p in sorted(pins, key=lambda p: p[1]) if p[0] % 2 == odd] for odd in (1, 0)]
+    check("pinout positions", rows == [list(range(39, 0, -2)), list(range(40, 0, -2))] and pins[0][2] < pins[1][2], rows)
+    expected = []
+    for ten, last in enumerate(("GND, no lead", "CLK1", "GND, no lead", "CLK2")):
+        expected += [f"D{ten * 8 + k}" for k in range(8)] + ["GND", last]
+    check("pinout names", [p[3] for p in sorted(pins)] == expected, pins)
+    shot("pinout"); pg.get_by_role("button", name="Close").last.click()
+    pg.keyboard.press("h")
+    check("H opens the pinout", "Connector pinout" in pg.locator("dialog h2").inner_text())
+    pg.keyboard.press("Escape")
+
     # state list
     pg.click("[data-tab=states]")
     centre = lambda: js("document.querySelector('#states tr.centre').dataset.at * 1 - app.cap.trigger")

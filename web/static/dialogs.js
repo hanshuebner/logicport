@@ -257,8 +257,32 @@ export function exportData(app) {
     [["Cancel"], ["Export", () => app.export(o), "primary"]]);
 }
 
+// The input connector, looking into it with the notch up: odd pins in the upper row, pin 1 at the right.
+// Each ten pins carry eight channels, a ground lead, and a ground without a lead or a clock.
+const PINS = Array.from({ length: 40 }, (_, i) => {
+  const ten = Math.floor(i / 10), k = i % 10, wire = k < 8 ? ten * 8 + k : k === 9 && ten % 2 ? 32 + (ten >> 1) : null;
+  return { pin: i + 1, wire, lead: k < 9 || wire !== null };
+});
+
+export function pinout(app) {
+  const cells = PINS.flatMap(({ pin, wire, lead }) => {
+    const upper = pin % 2, column = 20 - Math.floor((pin - 1) / 2), ground = wire === null;
+    const at = row => ({ gridColumn: String(column), gridRow: String(row) });
+    const colors = app.leadColors(wire), name = ground ? "GND" : WIRES[wire], signal = ground ? "" : app.project.signals[wire];
+    const chip = lead ? el("span", { class: "chip" }, name) : el("span", { class: "nolead" }, name);
+    if (lead) { chip.style.setProperty("--probe", colors.wire); chip.style.background = colors.contact; if (ground) chip.style.color = "#e8ecea"; }
+    return [el("div", { class: "signal" + (upper ? " upper" : ""), style: at(upper ? 1 : 6), title: signal }, signal),
+      el("div", { class: "lead", style: at(upper ? 2 : 5) }, chip),
+      el("div", { class: "pin" + (ground ? " ground" : ""), style: at(upper ? 3 : 4), title: `Pin ${pin}: ${name}${lead ? "" : ", no lead"}` }, pin)];
+  });
+  dialog("Connector pinout", [el("p", { class: "hint" }, "Looking into the connector on the LogicPort, notch up. Pin 1 is at the top right."),
+    el("div", { class: "pinscroll" }, el("div", { class: "pinout" }, el("div", { class: "shroud" }), cells)),
+    el("p", { class: "hint" }, "The small square is the wire colour, the background the contact colour. Pins 10 and 30 are ground without a lead. Ground is connected to the computer's chassis through USB.")],
+    [["Close", null, "primary"]], { class: "widest" });
+}
+
 export function shortcuts() {
-  const rows = [["Space", "Single acquisition"], ["R", "Recurring acquisition"], ["I", "End the current phase, trigger now"], ["Esc", "Stop"],
+  const rows = [["Space", "Single acquisition"], ["R", "Recurring acquisition"], ["I", "End the current phase, trigger now"], ["Esc", "Stop"], ["H", "Connector pinout"],
     ["A – F, T", "Go to a cursor or the trigger"], ["N, P", "Next, previous transition"], ["+, −", "Zoom"], ["0", "Zoom to all data"], ["← →", "Scroll"], ["Home, End", "Start, end of the data"],
     ["Wheel, pinch", "Zoom at the pointer"], ["Sideways or Shift wheel, drag", "Scroll"], ["Alt wheel", "Scroll the rows"], ["Drag on the time scale", "Zoom to a range"], ["Click on the time scale", "Go there"],
     ["Double click, with Shift", "Zoom in, out"], ["Drag a cursor", "Snaps to transitions, not with Alt; Shift leaves tracking cursors"], ["Right click", "Menus for waveforms, signals, columns"], ["Drag a signal name", "Change the order"]];
