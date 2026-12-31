@@ -304,7 +304,7 @@ const app = window.app = {
       row && { label: "Next transition of this signal", action: () => this.nextTransition(1, row, sample) },
       row && { label: "Previous transition of this signal", action: () => this.nextTransition(-1, row, sample) },
       row && row.kind !== "group" && { label: "Measure this signal", items: p.measurements.map((m, i) => ({ label: `${"ABCD"[i]}: ${MEASUREMENTS[m.type].name}`, disabled: !MEASUREMENTS[m.type].channel, action: () => this.edit(q => { q.measurements[i].wire = row.wire; }) })) },
-      row && "-", row && { label: "Signal", items: this.rowItems(row) }, "-",
+      row && "-", ...(row ? [{ label: "Signal", items: this.rowItems(row) }] : this.addItems()), "-",
       { label: "Zoom to all data", key: "0", action: () => this.wave.zoomAll() },
       ...this.cursorItems(),
     ], e.clientX, e.clientY);
@@ -337,10 +337,16 @@ const app = window.app = {
       { label: "Colour", items: Object.entries(COLORS).map(([c, n]) => ({ label: n, color: c || "transparent", action: set(x => { x.color = c || undefined; }) })) },
       row.kind !== "child" && "-",
       row.kind !== "child" && { label: "Remove from display", key: "", action: () => this.edit(p => p.rows.splice(r, 1)) },
-      "-", { label: "Add rows…", action: () => dialogs.addRows(this) },
+      "-", ...this.addItems(),
+    ].filter(Boolean);
+  },
+
+  addItems() {
+    return [
+      { label: "Add rows…", action: () => dialogs.addRows(this) },
       { label: "New group…", action: () => dialogs.editGroup(this) },
       { label: "New interpreter", items: Object.entries(DECODERS).map(([k, d]) => ({ label: d.name, action: () => dialogs.editInterpreter(this, null, k) })) },
-    ].filter(Boolean);
+    ];
   },
 
   // ---- the table at the left
@@ -637,6 +643,12 @@ const app = window.app = {
       bar.append(b);
     }
     document.addEventListener("menusclosed", () => { if (!document.querySelector(".menu")) { current = null; [...bar.children].forEach(x => x.classList.remove("open")); } });
+
+    // The page has its own menus; the free area below the signals offers to add some.
+    document.addEventListener("contextmenu", e => {
+      if (!e.defaultPrevented && e.target.closest("#scroller")) menu(this.addItems(), e.clientX, e.clientY);
+      e.preventDefault();
+    });
 
     const click = { single: () => this.run("single"), recurring: () => this.run("recurring"), advance: () => this.advance(), halt: () => this.halt(), triggerButton: () => dialogs.triggerSetup(this), pinout: () => dialogs.pinout(this),
       zoomIn: () => this.wave.zoom(0.5), zoomOut: () => this.wave.zoom(2), zoomAll: () => this.wave.zoomAll() };

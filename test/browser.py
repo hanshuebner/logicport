@@ -143,6 +143,30 @@ def run(pg, save_dir):
         check(f"dialog {title}", title in pg.locator("dialog h2").inner_text())
         shot(title.split()[0]); pg.get_by_role("button", name="OK").click()
 
+    # context menus: the page's own, never the browser's
+    js("window.native = 0; window.addEventListener('contextmenu', e => { native += !e.defaultPrevented; })")
+    labels = lambda: pg.locator(".menu").first.locator("button span").all_inner_texts() if pg.locator(".menu").count() else []
+    js("app.edit(p => { p.rows = p.rows.slice(0, 2); })")
+    area = pg.locator("#scroller").bounding_box()
+    low = area["y"] + area["height"] - 30
+    pg.mouse.click(area["x"] + 100, low, button="right")
+    check("menu below the signals", labels() == ["Add rows…", "New group…", "New interpreter"], labels())
+    pg.get_by_role("menuitem", name="Add rows…").click()
+    check("rows can be added there", "Add rows" in pg.locator("dialog h2").inner_text())
+    pg.locator("dialog h2").click(button="right")
+    pg.keyboard.press("Escape")
+    pg.locator(".rowline .name").first.click(button="right")
+    check("menu of a signal", "Remove from display" in labels() and labels().count("Add rows…") == 1, labels())
+    pg.keyboard.press("Escape")
+    pg.mouse.click(area["x"] + area["width"] - 200, low, button="right")
+    check("menu below the waveforms", "Place cursor A" in labels() and "Add rows…" in labels(), labels())
+    pg.keyboard.press("Escape")
+    for place in ("#title", "#threshold", "#status", "#corner", "#overview"):
+        pg.locator(place).click(button="right")
+        check(f"no menu at {place}", not labels(), labels())
+    check("the browser's menu stays away", js("native") == 0, js("native"))
+    js("app.step(app.undo, app.redo)")
+
     # connector pinout: positions looking into the connector, notch up
     pg.click("#pinout")
     pins = js("""[...document.querySelectorAll('dialog .pin')].map(e => { const r = e.getBoundingClientRect(); return [+e.textContent, r.x, r.y, e.title.split(': ')[1]]; })""")
