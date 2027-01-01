@@ -131,6 +131,14 @@ graphical analyzer. [docs/command.md](docs/command.md) has the details, and
 - [Protocol](docs/protocol.md)
 - [Development](docs/development.md): layout, tests, tools, USB captures, test signal
 
+## Contributing
+
+Pull requests are welcome at
+[github.com/hanshuebner/logicport](https://github.com/hanshuebner/logicport), a mirror of
+[code.netzhansa.com/hanshuebner/logicport](https://code.netzhansa.com/hanshuebner/logicport).
+What is merged there appears in both places.
+[docs/development.md](docs/development.md) describes the layout and the tests.
+
 ## Credits and license
 
 The work started from the USB logs on the
